@@ -6,14 +6,14 @@ namespace LabelsMis.Web.Pdf;
 /// <summary>One version of a job and how many of it to run, read from a <c>VERSIONS:</c> note line.</summary>
 public record TicketVersion(string Name, int Quantity);
 
-/// <summary>What the v2 ticket prints in a job's RUN NOTES box.</summary>
+/// <summary>What the ticket prints in a job's RUN NOTES box.</summary>
 public record TicketRunNotes(IReadOnlyList<TicketVersion> Versions, string? LineText, string? JobText)
 {
     public bool IsEmpty => Versions.Count == 0 && LineText is null && JobText is null;
 }
 
 /// <summary>
-/// Note rules for the v2 job ticket. Display only: nothing here changes what is stored.
+/// Note rules for the job ticket. Display only: nothing here changes what is stored.
 /// </summary>
 public static partial class JobTicketNotes
 {

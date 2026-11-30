@@ -11,29 +11,11 @@ using Microsoft.Extensions.Options;
 
 namespace LabelsMis.Web.Pdf;
 
-public class JobOptions
-{
-    public const string SectionName = "Jobs";
-    public string PdfStoragePath { get; set; } = "./data/pdfs/jobs";
-    public string ShopName { get; set; } = "Labels MIS Print Shop";
-
-    /// <summary>
-    /// Which ticket layout the plain Ticket buttons print: 1 = the original, 2 = the job-first trial
-    /// (<see cref="JobTicketV2PdfGenerator"/>). The other one stays reachable from the small button
-    /// beside each Ticket button. Set <c>Jobs__DefaultTicketVersion</c> to switch without a code change.
-    /// </summary>
-    public int DefaultTicketVersion { get; set; } = 1;
-
-    public const int OriginalTicketVersion = 1;
-    public const int TrialTicketVersion = 2;
-
-    /// <summary>The layout to print for a requested version; anything unknown gets the default.</summary>
-    public int ResolveTicketVersion(int? requested) =>
-        requested is OriginalTicketVersion or TrialTicketVersion
-            ? requested.Value
-            : DefaultTicketVersion == TrialTicketVersion ? TrialTicketVersion : OriginalTicketVersion;
-}
-
+/// <summary>
+/// The job ticket ("job-first" layout): each job is one block kept on one page, with its own notes
+/// directly under its run strip, the order's notes stay at the top (capped, the rest continues after
+/// the last job), and rows that have nothing to say are left out.
+/// </summary>
 public class JobTicketPdfGenerator(IOptions<JobOptions> options, GeneralSettingsService generalSettings)
 {
     private const float Margin = 28f;
@@ -48,21 +30,23 @@ public class JobTicketPdfGenerator(IOptions<JobOptions> options, GeneralSettings
     private const float BannerHeight = 33.6f; // 6 pad + 7pt label line + 11pt value line + 6 pad
     private const float LeftBlockHeight = 15f * 1.2f + 11f * 1.2f;
     private const float HeaderHeight = BoxHeight + 8f + BannerHeight;
+    private const float ContentWidth = 612f - Margin * 2f;
 
-    /// <summary>
-    /// Renders the ticket for <paramref name="detail"/>. When <paramref name="orderJobs"/> is
-    /// given (all jobs on the same sales order, in line order), every job gets a spec block with
-    /// its own route underneath, so the ticket prints identically from any job on the order.
-    /// </summary>
+    /// <summary>Order-note lines printed at the top before the rest moves behind the last job.</summary>
+    public const int OrderNoteLineCap = 10;
+
+    private const float NoteSize = 9.5f;
+    private const float OrderNoteSize = 9f;
+    private const float SectionPadding = 6f;
+
+    private static readonly (float R, float G, float B) Frame = PdfStyle.Black;
+
     public async Task<byte[]> GenerateAsync(
         JobTicketDetail detail,
         IReadOnlyList<JobTicketDetail>? orderJobs = null,
         CancellationToken cancellationToken = default)
     {
         var settings = options.Value;
-
-        // Brand the ticket from system settings; fall back to the configured shop name when
-        // the company profile hasn't been filled in.
         var branding = await generalSettings.GetAsync(cancellationToken);
         var companyName = !string.IsNullOrWhiteSpace(branding?.CompanyName) ? branding!.CompanyName : settings.ShopName;
         var logoBytes = branding is { HasLogo: true } ? branding.LogoBytes : null;
@@ -88,247 +72,457 @@ public class JobTicketPdfGenerator(IOptions<JobOptions> options, GeneralSettings
 
     private static void ComposeContent(FlowDocument document, JobTicketDetail detail, IReadOnlyList<JobTicketDetail> orderJobs)
     {
-        document.Add(WithMarginBottom(OrderSection(detail)));
+        var continuation = AddOrderNotes(document, detail);
 
-        // Standing customer notes travel with the customer onto every ticket ("always ship
-        // blind", "ships on their UPS account"). Read live from the profile; omitted when empty.
-        if (!string.IsNullOrWhiteSpace(detail.CustomerNotes))
-        {
-            var standingBody = new FlowCell { Border = (PdfStyle.GreyDarken1, 1f), Padding = 6f };
-            standingBody.Add(Paragraph(detail.CustomerNotes!.Trim(), StandardFont.HelveticaBold));
-            document.Add(WithMarginBottom(SectionShell("STANDING CUSTOMER NOTES", standingBody)));
-        }
-
-        // Notes up front, always shown so the floor sees them before the job specs
-        // and has a place to write. Order notes first, then every job's own notes so
-        // the ticket prints identically no matter which job it was printed from.
-        var notesParts = new List<string>();
-        if (!string.IsNullOrWhiteSpace(detail.OrderNotes))
-        {
-            notesParts.Add(detail.OrderNotes!.Trim());
-        }
-
-        foreach (var job in orderJobs)
-        {
-            if (!string.IsNullOrWhiteSpace(job.Job.Notes))
-            {
-                notesParts.Add($"{job.Job.JobNumber}: {job.Job.Notes!.Trim()}");
-            }
-        }
-
-        var notesBody = new FlowCell { Border = (PdfStyle.GreyDarken1, 1f), Padding = 6f, PaddingBottom = 56f };
-        notesBody.Add(Paragraph(string.Join("\n", notesParts)));
-        document.Add(WithMarginBottom(SectionShell("NOTES", notesBody)));
-
-        // Non-label charges on the order (die creation, design) — informational only, no job exists.
+        // Non-label charges on the order (die creation, design): informational only, no job exists.
         if (detail.OrderCharges is { Count: > 0 } orderCharges)
         {
-            var chargesBody = new FlowCell { Border = (PdfStyle.GreyDarken1, 1f), Padding = 6f };
-            foreach (var charge in orderCharges)
-            {
-                chargesBody.Add(Paragraph($"• {charge}", StandardFont.HelveticaBold, 9f));
-            }
-            chargesBody.Add(Paragraph(
-                "Billed with this order — no production job is scheduled for these items.",
+            var chargesBody = new FlowCell { Border = (PdfStyle.GreyDarken1, 1f), Padding = SectionPadding };
+            chargesBody.Add(Text(string.Join("   ·   ", orderCharges), StandardFont.HelveticaBold, 9f));
+            chargesBody.Add(Text(
+                "Billed with this order. No production job is scheduled for these items.",
                 size: 7.5f, color: PdfStyle.GreyDarken2));
-            document.Add(WithMarginBottom(SectionShell("ORDER CHARGES (NOT PRODUCED)", chargesBody)));
+            document.Add(Section("ORDER CHARGES (NOT PRODUCED)", chargesBody));
         }
 
-        // Each job's spec block with its own route (sign-off columns) directly underneath.
+        var orderDue = OrderDue(orderJobs);
         foreach (var job in orderJobs)
         {
-            document.Add(WithMarginBottom(JobBlock(job)));
+            document.Add(JobBlock(job, orderDue));
+        }
+
+        if (continuation is not null)
+        {
+            var body = new FlowCell { Border = (PdfStyle.GreyDarken1, 1f), Padding = SectionPadding };
+            body.Add(Text(continuation, size: OrderNoteSize));
+            document.Add(Section("ORDER NOTES, CONTINUED", body));
         }
     }
 
-    private static FlowTable OrderSection(JobTicketDetail detail)
-    {
-        var rows = new List<(string, string, string, string)>
-        {
-            ("Customer", detail.CustomerName, "Sales order", detail.OrderNumber),
-            ("Customer PO", detail.CustomerPoNumber ?? "—", "Ship date", detail.RequestedShipDate?.ToString("MMM d, yyyy") ?? "—"),
-            ("Ship via", detail.ShippingMethodName ?? "—", "", "")
-        };
+    // ---- Order notes ---------------------------------------------------------------------------
 
-        return SectionShell("ORDER", PairGridBody(rows));
+    /// <summary>Adds the ORDER NOTES section when there is anything to print. Returns the part of the
+    /// order note that did not fit under the cap, to be printed after the last job.</summary>
+    private static string? AddOrderNotes(FlowDocument document, JobTicketDetail detail)
+    {
+        var orderNotes = string.IsNullOrWhiteSpace(detail.OrderNotes) ? null : detail.OrderNotes.Trim();
+        var standing = string.IsNullOrWhiteSpace(detail.CustomerNotes) ? null : detail.CustomerNotes.Trim();
+        if (orderNotes is null && standing is null)
+        {
+            return null;
+        }
+
+        // Side by side only when both exist and the standing notes stay short in the narrow column.
+        float[] split = [1.7f, 1f];
+        var narrow = ContentWidth * split[1] / split.Sum() - SectionPadding * 2f;
+        var sideBySide = orderNotes is not null && standing is not null
+            && PdfCanvasTextExtensions.WrapLines(StandardFont.HelveticaBold, OrderNoteSize, standing, narrow).Count <= 6;
+
+        var orderWidth = (sideBySide ? ContentWidth * split[0] / split.Sum() : ContentWidth) - SectionPadding * 2f;
+        string? continuation = null;
+        var orderCell = new FlowCell { Border = (PdfStyle.GreyDarken1, 1f), Padding = SectionPadding };
+        if (orderNotes is not null)
+        {
+            var (shown, rest) = CapLines(orderNotes, StandardFont.Helvetica, OrderNoteSize, orderWidth, OrderNoteLineCap);
+            continuation = rest;
+            orderCell.Add(Caption("THIS ORDER"));
+            orderCell.Add(Text(shown, size: OrderNoteSize));
+            if (rest is not null)
+            {
+                orderCell.Add(Text("More order notes after the last job.", StandardFont.HelveticaBold, 7.5f));
+            }
+        }
+
+        var standingCell = new FlowCell { Border = (PdfStyle.GreyDarken1, 1f), Padding = SectionPadding };
+        if (standing is not null)
+        {
+            standingCell.Add(Caption("ALWAYS FOR THIS CUSTOMER"));
+            standingCell.Add(Text(standing, StandardFont.HelveticaBold, OrderNoteSize));
+        }
+
+        var table = new FlowTable(sideBySide ? split : [1f]) { KeepTogether = true, MarginBottom = 8f };
+        table.AddHeaderCell(SectionTitleCell("ORDER NOTES", sideBySide ? 2 : 1));
+        if (orderNotes is not null)
+        {
+            table.AddCell(orderCell);
+        }
+
+        if (standing is not null)
+        {
+            table.AddCell(standingCell);
+        }
+
+        document.Add(table);
+        return continuation;
     }
 
-    private static FlowTable JobBlock(JobTicketDetail job)
+    /// <summary>Splits <paramref name="text"/> after <paramref name="cap"/> wrapped lines. The remainder
+    /// keeps its own paragraph breaks; the paragraph the cut lands in is re-joined so it re-wraps.</summary>
+    public static (string Shown, string? Remainder) CapLines(string text, PdfFont font, float size, float width, int cap)
     {
-        var qty = $"{job.Job.QuantityOrdered:N0}";
-        var status = $"{job.Job.Status} · {ScheduleText(job)}";
+        var shown = new List<string>();
+        var rest = new List<string>();
+        foreach (var paragraph in text.Replace("\r\n", "\n").Split('\n'))
+        {
+            if (rest.Count > 0)
+            {
+                rest.Add(paragraph);
+                continue;
+            }
+
+            var lines = PdfCanvasTextExtensions.WrapLines(font, size, paragraph, width);
+            var room = cap - shown.Count;
+            if (lines.Count <= room)
+            {
+                shown.AddRange(lines);
+                continue;
+            }
+
+            shown.AddRange(lines.Take(room));
+            rest.Add(string.Join(" ", lines.Skip(room)));
+        }
+
+        var remainder = string.Join("\n", rest).Trim();
+        return (string.Join("\n", shown).TrimEnd(), remainder.Length == 0 ? null : remainder);
+    }
+
+    // ---- Job block -----------------------------------------------------------------------------
+
+    private static FlowTable JobBlock(JobTicketDetail job, DateOnly? orderDue)
+    {
+        var table = new FlowTable([1f]) { KeepTogether = true, MarginBottom = 10f };
+
+        // Title bar. A header row, so it repeats if a block taller than a page has to split.
+        var title = new FlowTable([3.6f, 1f]);
+        var titleText = new FlowCell { NoBorder = true, Padding = 0f };
+        titleText.Add(Text(job.Job.JobNumber, StandardFont.HelveticaBold, 12f));
+        titleText.Add(Text($"{job.ProductDescription}   ·   {job.ProductSku}", size: 8.5f));
+        title.AddCell(titleText);
+        var barcode = new FlowBarcode(job.Job.JobNumber, JobBarcodeHeight, maxWidth: 110f) { MarginTop = 5f };
+        title.AddCell(new FlowCell { NoBorder = true, Padding = 0f }.Add(barcode));
+        table.AddHeaderCell(new FlowCell { Background = PdfStyle.GreyLighten2, Border = (Frame, 1f), Padding = 5f }.Add(title));
+
+        table.AddCell(Framed(RunStrip(job, orderDue)));
+
+        var notes = JobTicketNotes.Build(job.LineNotes, job.Job.Notes, job.Job.QuantityOrdered);
+        if (!notes.IsEmpty)
+        {
+            table.AddCell(Framed(RunNotes(notes)));
+        }
+
+        if (SpecColumns(job) is { } specs)
+        {
+            table.AddCell(Framed(specs));
+        }
+
+        table.AddCell(Framed(RouteTable(job)));
+        table.AddCell(new FlowCell { Border = (Frame, 1f), Padding = 4f, PaddingBottom = 24f }.Add(Caption("FLOOR NOTES")));
+        return table;
+    }
+
+    private static FlowCell Framed(FlowElement content) =>
+        new FlowCell { Border = (Frame, 1f), Padding = 0f }.Add(content);
+
+    /// <summary>The facts needed to start the job, in large type.</summary>
+    private static FlowTable RunStrip(JobTicketDetail job, DateOnly? orderDue)
+    {
+        var cells = new List<(float Weight, string Label, string Value, string? Sub)>
+        {
+            (1f, "QTY", $"{job.Job.QuantityOrdered:N0}", null)
+        };
+
+        if (job.Job.IsOutsourced && job.Outsource is { } outsource)
+        {
+            cells.Add((2.2f, "OUTSOURCED TO", outsource.VendorName ?? "Vendor not set",
+                string.IsNullOrWhiteSpace(outsource.QuoteNumber) ? null : $"Quote {outsource.QuoteNumber}"));
+            cells.Add((1.2f, "EXPECTED IN", outsource.ExpectedIn?.ToString("MMM d") ?? "—", null));
+            cells.Add((1.6f, "VENDOR STATUS", VendorStatus(outsource), "Inspect · Pack · Ship"));
+        }
+        else
+        {
+            var cornerRadius = job.Job.Spec?.CornerRadiusIn ?? 0m;
+            cells.Add((1.3f, "LABEL", $"{job.LabelAcrossIn:0.####}\" × {job.LabelAroundIn:0.####}\"",
+                cornerRadius > 0m ? $"{cornerRadius:0.####}\" corner radius" : null));
+
+            var (stockCode, stockName) = SplitCode(job.SubstrateDescription);
+            cells.Add((2.2f, "STOCK", stockCode, stockName));
+            cells.Add((1.1f, "INK", job.InkSet.ToString().Replace('_', ' '), job.SpecialInksSummary));
+
+            if (!string.IsNullOrWhiteSpace(job.Die?.Location))
+            {
+                cells.Add((1.1f, "DIE LOCATION", job.Die!.Location!, job.DieDescription ?? job.Die.Description));
+            }
+            else if ((job.DieDescription ?? job.Die?.Description) is { Length: > 0 } dieDescription)
+            {
+                cells.Add((1.4f, "DIE", dieDescription, null));
+            }
+        }
+
+        // The banner carries the order's earliest due date; say so on a job that is due later.
+        if (job.Job.DueDate is { } due && due != orderDue)
+        {
+            cells.Add((0.9f, "DUE", due.ToString("MMM d"), null));
+        }
+
+        var weights = cells.Select(c => c.Weight).ToArray();
+        var strip = new FlowTable(weights);
+        for (var i = 0; i < cells.Count; i++)
+        {
+            var (_, label, value, sub) = cells[i];
+            const float padding = 4f;
+            var width = ContentWidth * weights[i] / weights.Sum() - padding * 2f;
+            var cell = new FlowCell { Border = (PdfStyle.GreyMedium, 0.5f), Padding = padding };
+            cell.Add(Caption(label));
+            cell.Add(Text(value, StandardFont.HelveticaBold, FitSize(value, StandardFont.HelveticaBold, width, 13f, 11f, 9.5f, 8.5f), leading: 1.15f));
+            if (!string.IsNullOrWhiteSpace(sub))
+            {
+                cell.Add(Text(sub!, size: 7.5f));
+            }
+
+            strip.AddCell(cell);
+        }
+
+        return strip;
+    }
+
+    /// <summary>The job's notes across the full width, right under the run strip.</summary>
+    private static FlowTable RunNotes(TicketRunNotes notes)
+    {
+        var table = new FlowTable([52f, ContentWidth - 52f]);
+        table.AddCell(new FlowCell { Background = PdfStyle.Black, NoBorder = true, Padding = 5f }
+            .Add(Text("RUN\nNOTES", StandardFont.HelveticaBold, 7.5f, PdfStyle.White)));
+
+        var body = new FlowCell { NoBorder = true, Padding = 6f };
+        if (notes.Versions.Count > 0)
+        {
+            var versions = new FlowTable([3.4f, 1f, 0.8f]);
+            versions.AddCell(VersionHeader("VERSION"));
+            versions.AddCell(VersionHeader("QTY"));
+            versions.AddCell(VersionHeader("DONE"));
+            foreach (var version in notes.Versions)
+            {
+                versions.AddCell(VersionCell(Text(version.Name, size: NoteSize)));
+                var quantity = Text($"{version.Quantity:N0}", StandardFont.HelveticaBold, NoteSize);
+                quantity.Alignment = TextHorizontalAlignment.Right;
+                versions.AddCell(VersionCell(quantity));
+                versions.AddCell(VersionCell(Text(" ", size: NoteSize)));
+            }
+
+            // Two thirds of the width, so a quantity sits near its name.
+            var holder = new FlowTable([2f, 1f]) { MarginBottom = notes.LineText is null && notes.JobText is null ? 0f : 4f };
+            holder.AddCell(new FlowCell { NoBorder = true, Padding = 0f }.Add(versions));
+            holder.AddCell(new FlowCell { NoBorder = true, Padding = 0f });
+            body.Add(holder);
+        }
+
+        if (notes.LineText is not null)
+        {
+            body.Add(Text(notes.LineText, size: NoteSize));
+        }
+
+        if (notes.JobText is not null)
+        {
+            var caption = Caption("JOB NOTE");
+            caption.MarginTop = notes.LineText is null ? 0f : 4f;
+            body.Add(caption);
+            body.Add(Text(notes.JobText, size: NoteSize));
+        }
+
+        table.AddCell(body);
+        return table;
+    }
+
+    private static FlowCell VersionHeader(string text) =>
+        new FlowCell { Background = PdfStyle.GreyLighten4, Border = (PdfStyle.GreyMedium, 0.5f), Padding = 2.5f }
+            .Add(Text(text, size: 6.5f, color: PdfStyle.GreyDarken2));
+
+    private static FlowCell VersionCell(FlowParagraph content) =>
+        new FlowCell { Border = (PdfStyle.GreyMedium, 0.5f), Padding = 3f }.Add(content);
+
+    /// <summary>Specs grouped by station. Empty rows are skipped; an empty column is dropped.</summary>
+    private static FlowTable? SpecColumns(JobTicketDetail job)
+    {
+        var columns = new List<(string Title, List<(string Label, string Value)> Rows)>();
+        if (job.Job.IsOutsourced && job.Outsource is not null)
+        {
+            columns.Add(("AS ORDERED", OrderedRows(job)));
+        }
+        else
+        {
+            columns.Add(("PRESS", PressRows(job)));
+            columns.Add(("FINISHING & DIE", FinishingRows(job)));
+        }
+
+        columns.RemoveAll(c => c.Rows.Count == 0);
+        if (columns.Count == 0)
+        {
+            return null;
+        }
+
+        var table = new FlowTable(columns.Select(_ => 1f).ToArray());
+        foreach (var (title, rows) in columns)
+        {
+            var grid = new FlowTable([62f, ContentWidth / columns.Count - 62f - 10f]);
+            foreach (var (label, value) in rows)
+            {
+                grid.AddCell(new FlowCell { NoBorder = true, Padding = 1.2f }.Add(Text(label, size: 7.5f, color: PdfStyle.GreyDarken2)));
+                grid.AddCell(new FlowCell { NoBorder = true, Padding = 1.2f }.Add(Text(value, StandardFont.HelveticaBold, 8.5f)));
+            }
+
+            var heading = Text(title, StandardFont.HelveticaBold, 7f);
+            heading.MarginBottom = 2f;
+            table.AddCell(new FlowCell { Border = (PdfStyle.GreyMedium, 0.5f), Padding = 5f }.Add(heading).Add(grid));
+        }
+
+        return table;
+    }
+
+    private static List<(string, string)> PressRows(JobTicketDetail job)
+    {
+        var rows = new List<(string, string)>();
+        var die = job.Die;
+
+        if (job.Job.Imposition is { } imposition)
+        {
+            var orientation = imposition.Orientation == LabelOrientation.Rotated ? " · rotated 90°" : "";
+            var imposed = job.Job.ImposedAt is { } imposedAt ? $"imposed {imposedAt.ToLocalTime():MMM d HH:mm}" : "not yet run";
+            rows.Add(("Web width", $"{imposition.WebWidthIn:0.###}\""));
+            rows.Add(("Layout", $"{imposition.LabelsAcross} across × {imposition.LabelsAround} around ({imposition.LabelsPerFrame}/frame){orientation}"));
+            rows.Add(("Frame", $"{imposition.RepeatLengthIn:0.####}\" repeat · {imposed}"));
+        }
+        else if (die is not null)
+        {
+            rows.Add(("Web width", $"{die.WebWidthIn:0.####}\""));
+            rows.Add(("Layout", $"{die.LabelsAcross} across × {die.LabelsAround} around · {die.DieRepeatIn ?? die.RepeatLengthIn:0.####}\" repeat"));
+        }
+
+        if (job.Job.Spec is { } spec)
+        {
+            if (spec.GutterAcrossIn > 0m || spec.GutterAroundIn > 0m)
+            {
+                rows.Add(("Gutters", $"{spec.GutterAcrossIn:0.####}\" × {spec.GutterAroundIn:0.####}\""));
+            }
+
+            if (spec.BleedIn > 0m)
+            {
+                rows.Add(("Bleed", $"{spec.BleedIn:0.####}\""));
+            }
+
+            if (spec.SetupWasteImpressions > 0m || spec.RunningWastePct > 0m)
+            {
+                rows.Add(("Waste", $"{spec.SetupWasteImpressions:0} impressions + {spec.RunningWastePct * 100:0.#}%"));
+            }
+        }
+
+        var scheduled = (job.Job.ScheduledForDate?.ToString("MMM d, yyyy"), job.ScheduledPressName) switch
+        {
+            (null, null) => null,
+            (null, var press) => press,
+            (var date, null) => date,
+            var (date, press) => $"{date} · {press}"
+        };
+        if (scheduled is not null)
+        {
+            rows.Add(("Scheduled", scheduled));
+        }
+
+        return rows;
+    }
+
+    private static List<(string, string)> FinishingRows(JobTicketDetail job)
+    {
+        var rows = new List<(string, string)>();
+        var first = true;
+        foreach (var step in job.Route.Where(s => s.Type == JobOperationType.Finishing))
+        {
+            rows.Add((first ? "Finishing" : "", step.Description));
+            first = false;
+        }
+
+        if (job.Job.Spec?.Unwind is { } unwind)
+        {
+            rows.Add(("Unwind", unwind.Label()));
+        }
+
+        // Shrink-sleeve jobs: layflat and sleeve size in both units (converters spec in mm).
+        if (job.ShrinkLayflatIn is { } shrinkLayflat)
+        {
+            rows.Add(("Shrink layflat", Inches.FormatWithMm(shrinkLayflat)));
+            rows.Add(("Shrink size", Inches.FormatSizeWithMm(job.LabelAcrossIn, job.LabelAroundIn)));
+        }
+
+        if (job.Die is { } die)
+        {
+            var dieText = job.DieDescription ?? die.Description;
+            dieText += $" · {die.DieType}";
+            if (!string.IsNullOrWhiteSpace(die.Shape))
+            {
+                dieText += $" · {die.Shape}";
+            }
+
+            rows.Add(("Die", dieText));
+            if (job.Job.Imposition is not null)
+            {
+                rows.Add(("Die layout", $"{die.LabelsAcross} across × {die.LabelsAround} around · {die.DieRepeatIn ?? die.RepeatLengthIn:0.####}\" repeat"));
+            }
+
+            if (!string.IsNullOrWhiteSpace(die.LinerSpec))
+            {
+                rows.Add(("Liner spec", die.LinerSpec!));
+            }
+
+            if (die.Supplier?.Name is { } supplier)
+            {
+                rows.Add(("Die supplier", string.IsNullOrWhiteSpace(die.SupplierPartNumber) ? supplier : $"{supplier} · {die.SupplierPartNumber}"));
+            }
+
+            if (die.Customer?.Name is { } owner)
+            {
+                rows.Add(("Die owner", owner));
+            }
+        }
+
+        return rows;
+    }
+
+    /// <summary>Outsourced jobs: the vendor makes it, so the ordered spec is reference only.</summary>
+    private static List<(string, string)> OrderedRows(JobTicketDetail job)
+    {
         var ink = job.InkSet.ToString();
         if (!string.IsNullOrWhiteSpace(job.SpecialInksSummary))
         {
             ink += $" · {job.SpecialInksSummary}";
         }
 
-        var rows = new List<(string, string, string, string)>
-        {
-            ("Description", job.ProductDescription, "Status", status),
-            ("Label size", $"{job.LabelAcrossIn:0.####}\" × {job.LabelAroundIn:0.####}\"", "Qty", qty),
-            ("Substrate", job.SubstrateDescription, "Due", job.Job.DueDate?.ToString("MMM d, yyyy") ?? "—"),
-            ("Ink", ink, "Spec", SpecSummary(job) ?? "—")
-        };
-
-        // Outsourced: the vendor makes it — the floor only inspects, packs and ships. Vendor cost and
-        // private notes are deliberately left off (the ticket travels with the job).
-        if (job.Job.IsOutsourced && job.Outsource is { } outsource)
-        {
-            var vendorText = outsource.VendorName ?? "vendor not set";
-            if (!string.IsNullOrWhiteSpace(outsource.QuoteNumber))
-            {
-                vendorText += $" · quote {outsource.QuoteNumber}";
-            }
-
-            var receivedText = outsource.ReceivedAt is { } received
-                ? $"Received {received.ToLocalTime():MMM d, yyyy}"
-                : outsource.QuantityReceived > 0
-                    ? $"{outsource.QuantityReceived:N0} received so far"
-                    : outsource.SentToVendorAt is { } sent ? $"At vendor since {sent:MMM d, yyyy}" : "Not yet sent to vendor";
-            rows.Insert(1, ("OUTSOURCED", vendorText, "Expected in", outsource.ExpectedIn?.ToString("MMM d, yyyy") ?? "—"));
-            rows.Insert(2, ("Vendor status", receivedText, "Route", "Inspect · Pack · Ship (no press or finishing)"));
-        }
-
-        // Finishing tasks from the job's route, with any assigned materials in the descriptions.
-        var finishing = job.Route
-            .Where(s => s.Type == JobOperationType.Finishing)
-            .Select(s => s.Description)
-            .ToList();
-        rows.Add(("Finishing", finishing.Count > 0 ? string.Join(" · ", finishing) : "None", "", ""));
-
-        rows.Add(("Unwind", job.Job.Spec?.Unwind?.Label() ?? "—", "", ""));
-
-        // Shrink-sleeve jobs: layflat and sleeve size in both units — converters spec in mm.
-        // Non-shrink jobs (no layflat on the spec) get no shrink rows at all.
-        if (job.ShrinkLayflatIn is { } shrinkLayflat)
-        {
-            rows.Add(("Shrink layflat", Inches.FormatWithMm(shrinkLayflat),
-                "Shrink size", Inches.FormatSizeWithMm(job.LabelAcrossIn, job.LabelAroundIn)));
-        }
-
-        // Die details — the same facts the job page's die popover shows.
-        if (job.Die is { } die)
-        {
-            var dieType = die.DieType.ToString();
-            if (!string.IsNullOrWhiteSpace(die.Shape))
-            {
-                dieType += $" · {die.Shape}";
-            }
-
-            var repeat = die.DieRepeatIn ?? die.RepeatLengthIn;
-            var supplier = die.Supplier?.Name;
-            if (supplier is not null && !string.IsNullOrWhiteSpace(die.SupplierPartNumber))
-            {
-                supplier += $" · {die.SupplierPartNumber}";
-            }
-
-            rows.Add(("Die", job.DieDescription ?? die.Description, "Die type", dieType));
-            rows.Add(("Die layout", $"{die.LabelsAcross} across × {die.LabelsAround} around · {repeat:0.0000}\" repeat",
-                "Web width", $"{die.WebWidthIn:0.####}\""));
-            rows.Add(("Die location", die.Location ?? "—", "Liner spec", die.LinerSpec ?? "—"));
-            if (supplier is not null || die.Customer is not null)
-            {
-                rows.Add(("Die supplier", supplier ?? "—", "Die owner", die.Customer?.Name ?? "—"));
-            }
-        }
-        else
-        {
-            rows.Add(("Die", job.DieDescription ?? "—", "", ""));
-        }
-
-        // Press imposition — the frame prepress built (or will build) for this job.
-        if (job.Job.Imposition is { } imposition)
-        {
-            var orientation = imposition.Orientation == LabelOrientation.Rotated ? " · rotated 90°" : "";
-            var impositionStatus = job.Job.ImposedAt is { } imposedAt ? $"imposed {imposedAt.ToLocalTime():MMM d HH:mm}" : "not yet run";
-            rows.Add(("Imposition",
-                $"{imposition.LabelsAcross} across × {imposition.LabelsAround} around ({imposition.LabelsPerFrame}/frame){orientation}",
-                "Frame", $"{imposition.WebWidthIn:0.###}\" web × {imposition.RepeatLengthIn:0.####}\" repeat · {impositionStatus}"));
-        }
-
-        if (!string.IsNullOrWhiteSpace(job.LineNotes))
-        {
-            rows.Add(("Line notes", job.LineNotes!, "", ""));
-        }
-
-        var title = $"JOB {job.Job.JobNumber} — {job.ProductSku}";
-        return JobSectionShell(title, job.Job.JobNumber, PairGridBody(rows), BuildRouteBody(job));
+        return
+        [
+            ("Size", $"{job.LabelAcrossIn:0.####}\" × {job.LabelAroundIn:0.####}\""),
+            ("Substrate", job.SubstrateDescription),
+            ("Ink", ink)
+        ];
     }
 
-    /// <summary>Section shell whose header carries a small scannable barcode of the job number.
-    /// The job's route (with sign-off columns) renders directly beneath the spec body.</summary>
-    private static FlowTable JobSectionShell(string title, string jobNumber, FlowCell body, FlowCell routeBody)
-    {
-        var header = new FlowTable(new[] { 3.2f, 1f });
-        var titleParagraph = Paragraph(title, StandardFont.HelveticaBold, 8f);
-        titleParagraph.MarginTop = (JobBarcodeHeight - 8f * 1.2f) / 2f;
-        header.AddCell(new FlowCell { NoBorder = true, Padding = 0f }.Add(titleParagraph));
-        header.AddCell(new FlowCell { NoBorder = true, Padding = 0f }
-            .Add(new FlowBarcode(jobNumber, JobBarcodeHeight, maxWidth: 110f)));
+    private static string VendorStatus(JobOutsourceInfo outsource) =>
+        outsource.ReceivedAt is { } received
+            ? $"Received {received.ToLocalTime():MMM d}"
+            : outsource.QuantityReceived > 0
+                ? $"{outsource.QuantityReceived:N0} received"
+                : outsource.SentToVendorAt is { } sent ? $"At vendor since {sent:MMM d}" : "Not yet sent";
 
-        // Header row so the job title repeats when the block breaks across pages.
-        var table = new FlowTable(new[] { 1f });
-        table.AddHeaderCell(new FlowCell
-        {
-            Background = PdfStyle.GreyLighten3,
-            Border = (PdfStyle.GreyDarken1, 1f),
-            Padding = 4f
-        }.Add(header));
-        table.AddCell(body);
-        table.AddCell(routeBody);
-        return table;
-    }
-
-    private static string? SpecSummary(JobTicketDetail job)
+    private static FlowTable RouteTable(JobTicketDetail job)
     {
-        if (job.Job.Spec is not { } spec)
+        var table = new FlowTable([24f, 272f, 52f, 62f, 52f, 46f, 46f]);
+        foreach (var header in new[] { "#", "Operation", "Plan min", "Operator", "Date", "Good", "Waste" })
         {
-            return null;
+            table.AddHeaderCell(new FlowCell
+            {
+                Background = PdfStyle.GreyLighten3,
+                Border = (PdfStyle.GreyDarken1, 0.5f),
+                Padding = 2.5f
+            }.Add(Text(header, StandardFont.HelveticaBold, 7.5f)));
         }
 
-        return $"{spec.CornerRadiusIn:0.####}\" CR · {spec.GutterAcrossIn:0.####}\" × {spec.GutterAroundIn:0.####}\" gutters · " +
-               $"{spec.BleedIn:0.####}\" bleed · waste {spec.SetupWasteImpressions:0} imp + {spec.RunningWastePct * 100:0.#}%";
-    }
-
-    /// <summary>Two label/value pairs per row — the compact grid used by the order and job blocks.</summary>
-    private static FlowCell PairGridBody(IReadOnlyList<(string Label1, string Value1, string Label2, string Value2)> rows)
-    {
-        var table = new FlowTable(new[] { 0.9f, 2.3f, 0.7f, 2.3f });
-        foreach (var (label1, value1, label2, value2) in rows)
-        {
-            table.AddCell(PairLabelCell(label1));
-            table.AddCell(PairValueCell(value1));
-            table.AddCell(PairLabelCell(label2));
-            table.AddCell(PairValueCell(value2));
-        }
-
-        var body = new FlowCell { Border = (PdfStyle.GreyDarken1, 1f), Padding = 4f };
-        body.Add(table);
-        return body;
-    }
-
-    private static FlowCell PairLabelCell(string text) =>
-        new FlowCell { NoBorder = true, Padding = 1.5f }
-            .Add(Paragraph(text, size: 7.5f, color: PdfStyle.GreyDarken2));
-
-    private static FlowCell PairValueCell(string text) =>
-        new FlowCell { NoBorder = true, Padding = 1.5f }
-            .Add(Paragraph(text, StandardFont.HelveticaBold, 8.5f));
-
-    private static FlowCell BuildRouteBody(JobTicketDetail detail)
-    {
-        // Column weights mirror the old fixed widths: 24, ~272 (flex), 52, 62, 52, 46, 46 points.
-        var table = new FlowTable(new[] { 24f, 272f, 52f, 62f, 52f, 46f, 46f });
-        table.AddHeaderCell(RouteHeaderCell("#"));
-        table.AddHeaderCell(RouteHeaderCell("Operation"));
-        table.AddHeaderCell(RouteHeaderCell("Plan min"));
-        table.AddHeaderCell(RouteHeaderCell("Operator"));
-        table.AddHeaderCell(RouteHeaderCell("Date"));
-        table.AddHeaderCell(RouteHeaderCell("Good"));
-        table.AddHeaderCell(RouteHeaderCell("Waste"));
-
-        foreach (var step in detail.Route)
+        foreach (var step in job.Route)
         {
             table.AddCell(RouteCell(step.Sequence.ToString()));
             table.AddCell(RouteCell(step.Description));
@@ -339,78 +533,95 @@ public class JobTicketPdfGenerator(IOptions<JobOptions> options, GeneralSettings
             table.AddCell(RouteCell(""));
         }
 
-        var body = new FlowCell { Border = (PdfStyle.GreyDarken1, 1f), Padding = 0f };
-        body.Add(table);
-        return body;
+        return table;
     }
 
-    private static FlowCell RouteHeaderCell(string text)
+    // A little bottom padding leaves the floor room to write in the sign-off columns.
+    private static FlowCell RouteCell(string text) =>
+        new FlowCell { Border = (PdfStyle.GreyLighten1, 0.5f), Padding = 3f, PaddingBottom = 7f }.Add(Text(text, size: 8.5f));
+
+    // ---- Shared pieces -------------------------------------------------------------------------
+
+    private static DateOnly? OrderDue(IReadOnlyList<JobTicketDetail> orderJobs)
     {
-        return new FlowCell
-        {
-            Background = PdfStyle.GreyLighten3,
-            Border = (PdfStyle.GreyDarken1, 0.5f),
-            Padding = 2.5f
-        }.Add(Paragraph(text, StandardFont.HelveticaBold, 7.5f));
+        var dueDates = orderJobs.Where(j => j.Job.DueDate.HasValue).Select(j => j.Job.DueDate!.Value).ToList();
+        return dueDates.Count > 0 ? dueDates.Min() : null;
     }
 
-    private static FlowCell RouteCell(string text)
+    /// <summary>"CODE — description" as the ticket query builds it; a value without the dash is all code.</summary>
+    private static (string Code, string? Name) SplitCode(string text)
     {
-        // A little bottom padding leaves the floor room to write in the sign-off columns.
-        return new FlowCell
-        {
-            Border = (PdfStyle.GreyLighten1, 0.5f),
-            Padding = 3f,
-            PaddingBottom = 7f
-        }.Add(Paragraph(text, size: 8.5f));
+        var index = text.IndexOf(" — ", StringComparison.Ordinal);
+        return index <= 0 ? (text, null) : (text[..index], text[(index + 3)..]);
     }
 
-    private static FlowTable SectionShell(string title, FlowCell body)
+    /// <summary>The largest of <paramref name="sizes"/> at which the text stays on one line, else the smallest.</summary>
+    private static float FitSize(string text, PdfFont font, float width, params float[] sizes)
+    {
+        foreach (var size in sizes)
+        {
+            if (font.GetWidth(text, size) <= width)
+            {
+                return size;
+            }
+        }
+
+        return sizes[^1];
+    }
+
+    /// <summary>Shortens <paramref name="text"/> with an ellipsis until it fits <paramref name="width"/>.</summary>
+    private static string Truncate(string text, PdfFont font, float size, float width)
+    {
+        if (font.GetWidth(text, size) <= width)
+        {
+            return text;
+        }
+
+        var cut = text;
+        while (cut.Length > 1 && font.GetWidth(cut + "…", size) > width)
+        {
+            cut = cut[..^1];
+        }
+
+        return cut.TrimEnd() + "…";
+    }
+
+    private static FlowTable Section(string title, FlowCell body)
     {
         // The title is a table header row so it repeats when the body breaks across pages.
-        var table = new FlowTable(new[] { 1f });
-        table.AddHeaderCell(new FlowCell
-        {
-            Background = PdfStyle.GreyLighten3,
-            Border = (PdfStyle.GreyDarken1, 1f),
-            Padding = 4f
-        }.Add(Paragraph(title, StandardFont.HelveticaBold, 8f)));
+        var table = new FlowTable([1f]) { KeepTogether = true, MarginBottom = 8f };
+        table.AddHeaderCell(SectionTitleCell(title, 1));
         table.AddCell(body);
         return table;
     }
 
-    private static FlowTable WithMarginBottom(FlowTable table)
-    {
-        table.MarginBottom = 10f;
-        return table;
-    }
+    private static FlowCell SectionTitleCell(string title, int colspan) =>
+        new FlowCell(colspan)
+        {
+            Background = PdfStyle.GreyLighten3,
+            Border = (PdfStyle.GreyDarken1, 1f),
+            Padding = 4f
+        }.Add(Text(title, StandardFont.HelveticaBold, 8f));
 
-    private static FlowParagraph Paragraph(
+    private static FlowParagraph Caption(string text) => Text(text, size: 6.5f, color: PdfStyle.GreyDarken2);
+
+    private static FlowParagraph Text(
         string text,
         PdfFont? font = null,
         float size = 9.5f,
-        (float R, float G, float B)? color = null)
+        (float R, float G, float B)? color = null,
+        float leading = 1.2f)
     {
         return new FlowParagraph(text)
         {
             DefaultFont = font ?? StandardFont.Helvetica,
             DefaultFontSize = size,
             DefaultColor = color ?? PdfStyle.Black,
-            MultipliedLeading = 1.2f
+            MultipliedLeading = leading
         };
     }
 
-    private static string ScheduleText(JobTicketDetail detail)
-    {
-        var date = detail.Job.ScheduledForDate?.ToString("MMM d, yyyy");
-        return (date, detail.ScheduledPressName) switch
-        {
-            (null, null) => "Not scheduled",
-            (null, var press) => press!,
-            (var d, null) => d!,
-            var (d, press) => $"{d} — {press}"
-        };
-    }
+    // ---- Page chrome ---------------------------------------------------------------------------
 
     private static void StampChrome(PdfDocument pdf, JobTicketDetail detail, IReadOnlyList<JobTicketDetail> orderJobs, string shopName, byte[]? logoBytes)
     {
@@ -426,7 +637,8 @@ public class JobTicketPdfGenerator(IOptions<JobOptions> options, GeneralSettings
             var page = pdf.Pages[i];
             var canvas = PdfStyle.OverlayCanvas(pdf, page);
             DrawHeader(canvas, page.Size, detail, orderJobs, shopName, logo, barcodeForm, barcodeScaleX);
-            DrawFooter(canvas, page.Size, printedAt, i + 1, total);
+            PdfStyle.WriteLine(canvas, printedAt, StandardFont.Helvetica, 7.5f, PdfStyle.GreyDarken2, Margin, 24f, TextHorizontalAlignment.Left);
+            PdfStyle.WriteLine(canvas, $"Page {i + 1} of {total}", StandardFont.Helvetica, 7.5f, PdfStyle.GreyDarken2, page.Size.Width - Margin, 24f, TextHorizontalAlignment.Right);
         }
     }
 
@@ -450,8 +662,7 @@ public class JobTicketPdfGenerator(IOptions<JobOptions> options, GeneralSettings
 
         PdfStyle.WriteLine(canvas, "SALES ORDER TICKET", StandardFont.HelveticaBold, 11f, PdfStyle.GreyDarken2, left, yLeft, TextHorizontalAlignment.Left);
 
-        // Sales order box: the ticket represents the whole order. Order number on top,
-        // Code 128 of the order number spanning the box below it.
+        // Sales order box: order number on top, Code 128 of it spanning the box below.
         var boxX = right - BoxWidth;
         canvas.SaveState();
         canvas.SetStrokeRgb(0, 0, 0);
@@ -466,7 +677,7 @@ public class JobTicketPdfGenerator(IOptions<JobOptions> options, GeneralSettings
             barcodeForm, barcodeScaleX, 0, 0, 1f,
             boxX + BoxPadding, top - BoxPadding - NumberLineHeight - BarcodeGap - BarcodeHeight);
 
-        // Banner strip: order-level facts; per-job status lives in the job blocks.
+        // Banner strip: who it is for and the order-level facts. Values shrink, then shorten, to fit.
         var bannerTop = top - Math.Max(LeftBlockHeight, BoxHeight) - 8f;
         var bannerWidth = right - left;
         canvas.SaveState();
@@ -479,30 +690,29 @@ public class JobTicketPdfGenerator(IOptions<JobOptions> options, GeneralSettings
         canvas.Stroke();
         canvas.RestoreState();
 
-        var dueDates = orderJobs.Where(j => j.Job.DueDate.HasValue).Select(j => j.Job.DueDate!.Value).ToList();
-        var cells = new (string Label, string Value)[]
+        var cells = new (float Weight, string Label, string Value)[]
         {
-            ("DUE DATE", dueDates.Count > 0 ? dueDates.Min().ToString("MMM d, yyyy") : "—"),
-            ("SHIP DATE", detail.RequestedShipDate?.ToString("MMM d, yyyy") ?? "—"),
-            ("SHIP VIA", detail.ShippingMethodName ?? "—"),
-            ("TOTAL QTY", orderJobs.Sum(j => j.Job.QuantityOrdered).ToString("N0")),
-            ("JOBS", orderJobs.Count.ToString()),
-            ("CUSTOMER PO", detail.CustomerPoNumber ?? "—")
+            (2.3f, "CUSTOMER", detail.CustomerName),
+            (1.5f, "CUSTOMER PO", detail.CustomerPoNumber ?? "—"),
+            (0.9f, "DUE", OrderDue(orderJobs)?.ToString("MMM d") ?? "—"),
+            (0.9f, "SHIP DATE", detail.RequestedShipDate?.ToString("MMM d") ?? "—"),
+            (1.3f, "SHIP VIA", detail.ShippingMethodName ?? "—"),
+            (0.6f, "JOBS", orderJobs.Count.ToString()),
+            (0.9f, "TOTAL QTY", orderJobs.Sum(j => j.Job.QuantityOrdered).ToString("N0"))
         };
 
-        var cellWidth = bannerWidth / cells.Length;
-        for (var i = 0; i < cells.Length; i++)
+        var totalWeight = cells.Sum(c => c.Weight);
+        var x = left;
+        foreach (var (weight, label, value) in cells)
         {
-            var centerX = left + cellWidth * (i + 0.5f);
+            var cellWidth = bannerWidth * weight / totalWeight;
+            var room = cellWidth - 8f;
+            var size = FitSize(value, StandardFont.HelveticaBold, room, 11f, 10f, 9f, 8f);
+            var centerX = x + cellWidth / 2f;
             var yCell = bannerTop - 6f;
-            yCell = PdfStyle.WriteLine(canvas, cells[i].Label, StandardFont.Helvetica, 7f, PdfStyle.GreyDarken2, centerX, yCell, TextHorizontalAlignment.Center);
-            PdfStyle.WriteLine(canvas, cells[i].Value, StandardFont.HelveticaBold, 11f, PdfStyle.Black, centerX, yCell, TextHorizontalAlignment.Center);
+            yCell = PdfStyle.WriteLine(canvas, label, StandardFont.Helvetica, 7f, PdfStyle.GreyDarken2, centerX, yCell, TextHorizontalAlignment.Center);
+            PdfStyle.WriteLine(canvas, Truncate(value, StandardFont.HelveticaBold, size, room), StandardFont.HelveticaBold, size, PdfStyle.Black, centerX, yCell + (11f - size) / 2f, TextHorizontalAlignment.Center);
+            x += cellWidth;
         }
-    }
-
-    private static void DrawFooter(PdfCanvas canvas, PdfRect pageSize, string printedAt, int pageNumber, int totalPages)
-    {
-        PdfStyle.WriteLine(canvas, printedAt, StandardFont.Helvetica, 7.5f, PdfStyle.GreyDarken2, Margin, 24f, TextHorizontalAlignment.Left);
-        PdfStyle.WriteLine(canvas, $"Page {pageNumber} of {totalPages}", StandardFont.Helvetica, 7.5f, PdfStyle.GreyDarken2, pageSize.Width - Margin, 24f, TextHorizontalAlignment.Right);
     }
 }

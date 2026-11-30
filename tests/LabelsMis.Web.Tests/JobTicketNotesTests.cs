@@ -73,7 +73,7 @@ public class JobTicketNotesTests
     {
         var text = string.Join("\n", Enumerable.Range(1, 14).Select(i => $"Line {i}"));
 
-        var (shown, rest) = JobTicketV2PdfGenerator.CapLines(text, StandardFont.Helvetica, 9f, 300f, 10);
+        var (shown, rest) = JobTicketPdfGenerator.CapLines(text, StandardFont.Helvetica, 9f, 300f, 10);
 
         shown.Split('\n').Should().HaveCount(10);
         rest.Should().Be("Line 11\nLine 12\nLine 13\nLine 14");
@@ -84,7 +84,7 @@ public class JobTicketNotesTests
     {
         var paragraph = string.Join(" ", Enumerable.Range(1, 60).Select(i => $"word{i}"));
 
-        var (shown, rest) = JobTicketV2PdfGenerator.CapLines(paragraph, StandardFont.Helvetica, 9f, 120f, 3);
+        var (shown, rest) = JobTicketPdfGenerator.CapLines(paragraph, StandardFont.Helvetica, 9f, 120f, 3);
 
         shown.Split('\n').Should().HaveCount(3);
         rest.Should().NotContain("\n");
@@ -94,21 +94,9 @@ public class JobTicketNotesTests
     [Fact]
     public void CapLines_WhenNoteFits_HasNoRemainder()
     {
-        var (shown, rest) = JobTicketV2PdfGenerator.CapLines("Short note.", StandardFont.Helvetica, 9f, 300f, 10);
+        var (shown, rest) = JobTicketPdfGenerator.CapLines("Short note.", StandardFont.Helvetica, 9f, 300f, 10);
 
         shown.Should().Be("Short note.");
         rest.Should().BeNull();
-    }
-
-    [Theory]
-    [InlineData(null, 1, 1)]
-    [InlineData(2, 1, 2)]
-    [InlineData(1, 2, 1)]
-    [InlineData(null, 2, 2)]
-    [InlineData(7, 1, 1)]
-    [InlineData(null, 9, 1)]
-    public void ResolveTicketVersion_PicksRequestedElseDefault(int? requested, int configuredDefault, int expected)
-    {
-        new JobOptions { DefaultTicketVersion = configuredDefault }.ResolveTicketVersion(requested).Should().Be(expected);
     }
 }
