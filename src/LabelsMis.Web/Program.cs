@@ -73,6 +73,7 @@ builder.Services.AddRazorPages()
     });
 
 var app = builder.Build();
+app.Logger.LogInformation("Runtime: {Runtime} on {Os}", System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription, System.Runtime.InteropServices.RuntimeInformation.OSDescription);
 
 if (!IsEfDesignTime())
 {
