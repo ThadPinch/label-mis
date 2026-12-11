@@ -52,6 +52,8 @@ public sealed class StandardFont : PdfFont
         return total * fontSize / 1000f;
     }
 
+    public override bool HasGlyph(char c) => WinAnsi.FromUnicode(c) >= 32;
+
     internal override CosString EncodeText(string text)
     {
         var bytes = new List<byte>(text.Length);

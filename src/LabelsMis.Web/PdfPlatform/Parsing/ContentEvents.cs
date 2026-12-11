@@ -101,9 +101,34 @@ public sealed class PathRenderEvent
     public required PdfMatrix Ctm { get; init; }
 
     public required IReadOnlyList<MarkedContentTag> Tags { get; init; }
+
+    /// <summary>True when W or W* made this path a clipping path before it was painted (a clip alone ends with n).</summary>
+    public bool IsClip { get; init; }
+
+    /// <summary>The stroking color in effect when the path was painted.</summary>
+    public PdfPaintColor StrokeColor { get; init; } = PdfPaintColor.Black;
+
+    /// <summary>The non-stroking (fill) color in effect when the path was painted.</summary>
+    public PdfPaintColor FillColor { get; init; } = PdfPaintColor.Black;
+
+    /// <summary>ExtGState /OP: stroking overprints.</summary>
+    public bool StrokeOverprint { get; init; }
+
+    /// <summary>ExtGState /op (which defaults to /OP): filling overprints.</summary>
+    public bool FillOverprint { get; init; }
+
+    /// <summary>
+    /// Page-space bounding box of the clip in effect when the path was painted: the intersection of the boxes of every
+    /// clipping path and form BBox around it, or null when nothing clips it. A box, not the exact region, so a curved
+    /// or turned clip bounds a little more than it shows. A path's own W applies after it is painted, not to it.
+    /// </summary>
+    public PdfRect? ClipBounds { get; init; }
 }
 
 public readonly record struct PdfPoint(float X, float Y);
+
+/// <summary>One piece of a subpath: a straight line to <see cref="End"/>, or a cubic Bézier curve through two control points.</summary>
+public readonly record struct PdfPathSegment(bool IsCurve, PdfPoint Control1, PdfPoint Control2, PdfPoint End);
 
 public sealed class PdfPath
 {
@@ -119,9 +144,7 @@ public sealed class PdfSubpath
 {
     private const int BezierSegments = 12;
 
-    internal readonly record struct Segment(bool IsCurve, PdfPoint Control1, PdfPoint Control2, PdfPoint End);
-
-    private readonly List<Segment> _segments = new();
+    private readonly List<PdfPathSegment> _segments = new();
 
     internal PdfSubpath(PdfPoint start)
     {
@@ -132,12 +155,13 @@ public sealed class PdfSubpath
 
     public bool IsClosed { get; internal set; }
 
-    internal PdfPoint CurrentPoint => _segments.Count > 0 ? _segments[^1].End : Start;
+    /// <summary>The subpath exactly as drawn, from <see cref="Start"/>: lines and cubic curves, before any flattening.</summary>
+    public IReadOnlyList<PdfPathSegment> Segments => _segments;
 
-    internal void AddLine(PdfPoint end) => _segments.Add(new Segment(false, default, default, end));
+    internal void AddLine(PdfPoint end) => _segments.Add(new PdfPathSegment(false, default, default, end));
 
     internal void AddCurve(PdfPoint control1, PdfPoint control2, PdfPoint end) =>
-        _segments.Add(new Segment(true, control1, control2, end));
+        _segments.Add(new PdfPathSegment(true, control1, control2, end));
 
     /// <summary>The subpath as a polyline, with Bézier segments flattened.</summary>
     public IReadOnlyList<PdfPoint> GetPiecewiseLinearApproximation()

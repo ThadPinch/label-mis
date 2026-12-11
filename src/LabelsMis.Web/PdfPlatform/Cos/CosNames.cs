@@ -100,7 +100,9 @@ public static class CosNames
     public static readonly CosName ColorSpace = new("ColorSpace");
     public static readonly CosName DeviceRGB = new("DeviceRGB");
     public static readonly CosName DeviceGray = new("DeviceGray");
+    public static readonly CosName DeviceCMYK = new("DeviceCMYK");
     public static readonly CosName DeviceN = new("DeviceN");
+    public static readonly CosName Pattern = new("Pattern");
     public static readonly CosName CalRGB = new("CalRGB");
     public static readonly CosName CalGray = new("CalGray");
     public static readonly CosName ICCBased = new("ICCBased");

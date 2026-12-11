@@ -47,6 +47,12 @@ public sealed class PdfCanvas
 
     public PdfCanvas LineTo(double x, double y) => Op($"{F(x)} {F(y)} l");
 
+    /// <summary>A cubic Bézier curve from the current point through two control points (c).</summary>
+    public PdfCanvas CurveTo(double x1, double y1, double x2, double y2, double x3, double y3) =>
+        Op($"{F(x1)} {F(y1)} {F(x2)} {F(y2)} {F(x3)} {F(y3)} c");
+
+    public PdfCanvas ClosePath() => Op("h");
+
     public PdfCanvas Stroke() => Op("S");
 
     public PdfCanvas ClosePathStroke() => Op("s");
@@ -116,6 +122,56 @@ public sealed class PdfCanvas
 
     public PdfCanvas EndLayer() => Op("EMC");
 
+    // ---- Overprint ----
+
+    /// <summary>
+    /// Sets stroke (/OP) and fill (/op) overprint through an ExtGState resource (gs). Overprint is not part of
+    /// the content-stream state an operator can set, and it stays in effect until the enclosing Q.
+    /// </summary>
+    public PdfCanvas SetOverprint(bool stroke, bool fill)
+    {
+        var states = _resources.GetAsDictionary(CosNames.ExtGState);
+        if (states == null)
+        {
+            states = new CosDictionary();
+            _resources.Put(CosNames.ExtGState, states);
+        }
+
+        CosName? name = null;
+        foreach (var (key, value) in states)
+        {
+            if (key.Value.StartsWith("FesGs", StringComparison.Ordinal)
+                && value.Resolve() is CosDictionary existing
+                && existing.Count == 3
+                && existing.GetAsBool(CosNames.OP) == stroke
+                && existing.GetAsBool(CosNames.op) == fill)
+            {
+                name = key;
+                break;
+            }
+        }
+
+        if (name == null)
+        {
+            var state = new CosDictionary();
+            state.Put(CosNames.Type, CosNames.ExtGState);
+            state.Put(CosNames.OP, CosBoolean.Of(stroke));
+            state.Put(CosNames.op, CosBoolean.Of(fill));
+            for (var i = 1; ; i++)
+            {
+                var candidate = new CosName("FesGs" + i);
+                if (!states.ContainsKey(candidate))
+                {
+                    states.Put(candidate, state);
+                    name = candidate;
+                    break;
+                }
+            }
+        }
+
+        return Op($"/{name.Value} gs");
+    }
+
     // ---- Separation color ----
 
     public PdfCanvas SetStrokeSeparation(Document.PdfSeparationColor color, double tint = 1.0)
@@ -179,6 +235,52 @@ public sealed class PdfCanvas
     public PdfCanvas MoveText(double x, double y) => Op($"{F(x)} {F(y)} Td");
 
     public PdfCanvas SetTextLeading(double leading) => Op($"{F(leading)} TL");
+
+    /// <summary>Extra space after every glyph, in unscaled text units (Tc). Tracking of t/1000 em at size s is s·t/1000.</summary>
+    public PdfCanvas SetCharacterSpacing(double spacing) => Op($"{F(spacing)} Tc");
+
+    /// <summary>
+    /// Extra space after every single-byte code 32 (Tw). It does nothing for the two-byte codes of an
+    /// embedded TrueType/OpenType font, so justified text is spaced with <see cref="ShowTextAdjusted"/> instead.
+    /// </summary>
+    public PdfCanvas SetWordSpacing(double spacing) => Op($"{F(spacing)} Tw");
+
+    /// <summary>Moves the baseline up (positive) or down by this many unscaled text units (Ts).</summary>
+    public PdfCanvas SetTextRise(double rise) => Op($"{F(rise)} Ts");
+
+    /// <summary>
+    /// Shows pieces of text with a gap after each (TJ): <paramref name="parts"/> pairs a string with
+    /// the extra advance to add after it in points (negative tightens). Kerning and justification
+    /// are written this way so they work for every font type.
+    /// </summary>
+    public PdfCanvas ShowTextAdjusted(IReadOnlyList<(string Text, double AdvanceAfter)> parts, double fontSize)
+    {
+        var font = _currentFont
+            ?? throw new InvalidOperationException("Call SetFontAndSize before ShowTextAdjusted.");
+        if (fontSize <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(fontSize));
+        }
+
+        var builder = new System.Text.StringBuilder("[");
+        foreach (var (text, advanceAfter) in parts)
+        {
+            if (text.Length > 0)
+            {
+                builder.Append(IO.PdfSerializer.FormatStringToken(font.EncodeText(text))).Append(' ');
+            }
+
+            // TJ numbers are thousandths of a text unit and are SUBTRACTED from the advance.
+            var adjustment = -advanceAfter * 1000.0 / fontSize;
+            if (Math.Abs(adjustment) >= 0.00005)
+            {
+                builder.Append(F(adjustment)).Append(' ');
+            }
+        }
+
+        builder.Append("] TJ");
+        return Op(builder.ToString());
+    }
 
     /// <summary>Shows text using the font set by SetFontAndSize (which handles the encoding).</summary>
     public PdfCanvas ShowText(string text)

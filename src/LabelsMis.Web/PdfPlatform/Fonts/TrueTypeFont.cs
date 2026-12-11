@@ -7,8 +7,9 @@ namespace FrontEndSuite.PdfPlatform.Fonts;
 
 /// <summary>
 /// An embedded TrueType or OpenType font, written as a Type0/CIDFontType2 (or CFF-based
-/// OpenType) composite font with Identity-H encoding. The full font file is embedded
-/// (no subsetting); the serializer flate-compresses it at save time.
+/// OpenType) composite font with Identity-H encoding. The full font file is embedded unless the
+/// caller asks for a subset (<see cref="TrackShownGlyphs"/> then <see cref="ApplySubset"/>);
+/// the serializer flate-compresses it at save time.
 /// </summary>
 public sealed class TrueTypeFont : PdfFont
 {
@@ -162,10 +163,49 @@ public sealed class TrueTypeFont : PdfFont
             capHeight = ascender;
         }
 
-        return new TrueTypeFont(
+        var parsedFont = new TrueTypeFont(
             fontBytes, isCff, name, unitsPerEm, advances, charToGlyph, numGlyphs,
             ascender, descender, (xMin, yMin, xMax, yMax), italicAngle, capHeight, isFixedPitch,
             winAscent, winDescent);
+
+        if (tables.TryGetValue("post", out var postMetrics) && postMetrics.Length >= 12)
+        {
+            var position = BinaryPrimitives.ReadInt16BigEndian(span[(postMetrics.Offset + 8)..]);
+            var thickness = BinaryPrimitives.ReadInt16BigEndian(span[(postMetrics.Offset + 10)..]);
+            if (thickness > 0)
+            {
+                // post.underlinePosition is the TOP of the line; the centre sits half a thickness lower.
+                parsedFont._underlineThickness = parsedFont.Scale(thickness);
+                parsedFont._underlinePosition = parsedFont.Scale(position) - parsedFont._underlineThickness / 2;
+            }
+        }
+
+        return parsedFont;
+    }
+
+    private int _underlinePosition = -100;
+    private int _underlineThickness = 50;
+    private TrueTypeKerning? _kerning;
+
+    public override int UnderlinePosition => _underlinePosition;
+
+    public override int UnderlineThickness => _underlineThickness;
+
+    private TrueTypeKerning Kerning => _kerning ??= TrueTypeKerning.Parse(_fontBytes);
+
+    public override bool HasKerning => !Kerning.IsEmpty;
+
+    public override int GetKerning(char left, char right)
+    {
+        var kerning = Kerning;
+        if (kerning.IsEmpty ||
+            !_charToGlyph.TryGetValue(left, out var leftGlyph) ||
+            !_charToGlyph.TryGetValue(right, out var rightGlyph))
+        {
+            return 0;
+        }
+
+        return Scale(kerning.GetAdjustment(leftGlyph, rightGlyph));
     }
 
     public override float GetWidth(string text, float fontSize)
@@ -179,12 +219,95 @@ public sealed class TrueTypeFont : PdfFont
         return total * fontSize / 1000f;
     }
 
+    public override bool HasGlyph(char c) => _charToGlyph.TryGetValue(c, out var glyph) && glyph != 0;
+
+    // ---- subsetting ----
+
+    private sealed record EmbeddedParts(CosStream FontFile, CosDictionary Descriptor, CosDictionary CidFont, CosDictionary Type0, CosStream ToUnicode);
+
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<PdfDocument, EmbeddedParts> _embedded = new();
+    private HashSet<int>? _shownGlyphs;
+
+    /// <summary>
+    /// Starts (or starts over) noting which glyphs are shown, for <see cref="ApplySubset"/>.
+    /// A font that serves one document after another is told at the start of each.
+    /// </summary>
+    public void TrackShownGlyphs() => _shownGlyphs = new HashSet<int>();
+
+    /// <summary>
+    /// Replaces the font program embedded in <paramref name="document"/> with one that holds only
+    /// the glyphs shown since <see cref="TrackShownGlyphs"/>, and stops noting. Call it when the
+    /// document's text is all drawn, before it is saved. Glyph ids do not change, so the text
+    /// already written stays as it is. Returns false, leaving the whole font embedded, when the
+    /// font is not in this document, has CFF outlines, or cannot be read well enough to cut down.
+    /// </summary>
+    public bool ApplySubset(PdfDocument document)
+    {
+        var shown = _shownGlyphs;
+        _shownGlyphs = null;
+        if (shown == null || _isCff || !_embedded.TryGetValue(document, out var parts))
+        {
+            return false;
+        }
+
+        var subset = TrueTypeSubsetter.Subset(_fontBytes, shown);
+        if (subset == null)
+        {
+            return false;
+        }
+
+        var glyphs = shown.Where(glyph => glyph >= 0 && glyph < _numGlyphs).Append(0).Distinct().OrderBy(glyph => glyph).ToList();
+
+        // The six-letter tag a subset font's name starts with, the same for the same set of glyphs.
+        var hash = 2166136261u;
+        foreach (var glyph in glyphs)
+        {
+            hash = unchecked((hash ^ (uint)glyph) * 16777619u);
+        }
+
+        var tag = new char[6];
+        for (var i = 0; i < 6; i++)
+        {
+            tag[i] = (char)('A' + (int)(hash % 26));
+            hash /= 26;
+        }
+
+        var name = new CosName(new string(tag) + "+" + Name);
+        parts.FontFile.SetData(subset);
+        parts.FontFile.Put(new CosName("Length1"), new CosNumber(subset.Length));
+        parts.Descriptor.Put(new CosName("FontName"), name);
+        parts.CidFont.Put(CosNames.BaseFont, name);
+        parts.Type0.Put(CosNames.BaseFont, name);
+
+        // Widths and the text-extraction map for the glyphs shown only: runs of consecutive ids.
+        var widths = new CosArray();
+        for (var i = 0; i < glyphs.Count;)
+        {
+            var run = new CosArray();
+            var first = glyphs[i];
+            do
+            {
+                run.Add(new CosNumber(Scale(_advanceWidths[glyphs[i]])));
+                i++;
+            }
+            while (i < glyphs.Count && glyphs[i] == glyphs[i - 1] + 1);
+
+            widths.Add(new CosNumber(first));
+            widths.Add(run);
+        }
+
+        parts.CidFont.Put(CosNames.W, widths);
+        parts.ToUnicode.SetData(BuildToUnicode(shown));
+        return true;
+    }
+
     internal override CosString EncodeText(string text)
     {
         var bytes = new byte[text.Length * 2];
         for (var i = 0; i < text.Length; i++)
         {
             var glyph = _charToGlyph.TryGetValue(text[i], out var g) ? g : 0;
+            _shownGlyphs?.Add(glyph);
             bytes[i * 2] = (byte)(glyph >> 8);
             bytes[i * 2 + 1] = (byte)glyph;
         }
@@ -269,6 +392,7 @@ public sealed class TrueTypeFont : PdfFont
         type0.Put(CosNames.Encoding, new CosName("Identity-H"));
         type0.Put(new CosName("DescendantFonts"), new CosArray(new CosObject[] { cidFontRef }));
         type0.Put(CosNames.ToUnicode, toUnicodeRef);
+        _embedded.AddOrUpdate(document, new EmbeddedParts(fontFile, descriptor, cidFont, type0, toUnicode));
         return type0;
     }
 
@@ -295,13 +419,16 @@ public sealed class TrueTypeFont : PdfFont
         return result;
     }
 
-    private byte[] BuildToUnicode()
+    private byte[] BuildToUnicode(IReadOnlySet<int>? onlyGlyphs = null)
     {
         // Reverse the cmap: glyph -> unicode (first mapping wins).
         var glyphToUnicode = new Dictionary<int, int>();
         foreach (var (unicode, glyph) in _charToGlyph)
         {
-            glyphToUnicode.TryAdd(glyph, unicode);
+            if (onlyGlyphs == null || onlyGlyphs.Contains(glyph))
+            {
+                glyphToUnicode.TryAdd(glyph, unicode);
+            }
         }
 
         var sb = new StringBuilder();

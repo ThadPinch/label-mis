@@ -8,8 +8,10 @@ namespace FrontEndSuite.PdfPlatform.Layout;
 
 /// <summary>
 /// A small flow-layout engine covering the document shapes the suite generates from scratch:
-/// paragraphs, percent-column tables (headers, colspan, borders, padding, background, nesting),
-/// images, horizontal rules, and URI links — with page breaks and repeated table headers.
+/// paragraphs (single- or mixed-style runs), percent-column tables (headers, colspan, per-side
+/// borders, padding, background, vertical alignment, nesting, outer border), images, form
+/// XObjects (barcodes), horizontal rules, and URI links — with page breaks, repeated table
+/// headers, and a per-page decorator for running footers.
 /// Not a general text layout system; it implements what the invoice-style documents need.
 /// </summary>
 public sealed class FlowDocument
@@ -24,6 +26,7 @@ public sealed class FlowDocument
     private PdfCanvas? _canvas;
     private PdfPage? _page;
     private float _cursorY;
+    private int _pageCount;
 
     public FlowDocument(PdfDocument pdf, PdfRect pageSize, float marginTop, float marginRight, float marginBottom, float marginLeft)
     {
@@ -36,6 +39,17 @@ public sealed class FlowDocument
     }
 
     public float ContentWidth => _pageSize.Width - _marginLeft - _marginRight;
+
+    public PdfRect PageSize => _pageSize;
+
+    /// <summary>Number of pages started so far (0 until the first element is added).</summary>
+    public int PageCount => _pageCount;
+
+    /// <summary>
+    /// Invoked once for every page as it is created, after the page's canvas exists. Use it for
+    /// running headers/footers; the callback draws with page coordinates on the supplied canvas.
+    /// </summary>
+    public Action<FlowPageContext>? PageDecorator { get; set; }
 
     private float BottomLimit => _marginBottom;
 
@@ -63,16 +77,24 @@ public sealed class FlowDocument
     {
         _cursorY -= table.MarginTop;
         var widths = table.ResolveColumnWidths(ContentWidth);
+        var pageHeight = _pageSize.Height - _marginTop - _marginBottom;
 
-        // Keep-together: a table that fits on a fresh page but not in the space left starts a new
-        // page instead of splitting. One taller than a page still paginates row by row.
         if (table.KeepTogether)
         {
-            var pageTop = _pageSize.Height - _marginTop;
-            var tableHeight = table.HeaderRows.Concat(table.BodyRows).Sum(row => table.MeasureRow(row, widths));
-            if (_cursorY - tableHeight < BottomLimit && tableHeight <= pageTop - BottomLimit && _cursorY < pageTop - table.MarginTop - 0.5f)
+            var total = table.Measure(ContentWidth);
+            if (_cursorY - total < BottomLimit && total <= pageHeight)
             {
                 NewPage();
+            }
+        }
+
+        var segmentTop = _cursorY;
+
+        void CloseSegment()
+        {
+            if (table.Border is { } border && segmentTop > _cursorY)
+            {
+                DrawRectStroke(_canvas!, border.Color, border.Width, _marginLeft, _cursorY, ContentWidth, segmentTop - _cursorY);
             }
         }
 
@@ -81,9 +103,14 @@ public sealed class FlowDocument
             foreach (var row in rows)
             {
                 var rowHeight = table.MeasureRow(row, widths);
-                if (_cursorY - rowHeight < BottomLimit)
+                // A row whose only content is a KeepTogether nested table is a "block" the caller
+                // wants unsplit: pull it to the next page when it would break here but fits whole.
+                var wantsWholePage = rowHeight > pageHeight ? false : RowWantsKeepTogether(row);
+                if (_cursorY - rowHeight < BottomLimit && (wantsWholePage || rowHeight <= pageHeight))
                 {
+                    CloseSegment();
                     NewPage();
+                    segmentTop = _cursorY;
 
                     // Headers repeat above body rows only: a header row that itself starts the new
                     // page is about to be drawn, and repeating it here printed it twice.
@@ -102,8 +129,14 @@ public sealed class FlowDocument
 
         DrawRows(table.HeaderRows, repeatHeaders: false);
         DrawRows(table.BodyRows, repeatHeaders: true);
+        CloseSegment();
         _cursorY -= table.MarginBottom;
     }
+
+    private static bool RowWantsKeepTogether(FlowTable.Row row) =>
+        row.Cells.Count == 1
+        && row.Cells[0].Cell.Children.Count == 1
+        && row.Cells[0].Cell.Children[0] is FlowTable { KeepTogether: true };
 
     public void NewPage()
     {
@@ -112,6 +145,8 @@ public sealed class FlowDocument
         _page.Dictionary.Put(CosNames.Resources, resources);
         _canvas = new PdfCanvas(_page.AddContentStreamAfter(), resources, _pdf);
         _cursorY = _pageSize.Height - _marginTop;
+        _pageCount++;
+        PageDecorator?.Invoke(new FlowPageContext(_pdf, _page, _canvas, _pageSize, _pageCount));
     }
 
     private void EnsurePage()
@@ -123,9 +158,32 @@ public sealed class FlowDocument
     }
 
     private FlowContext Context() => new(_pdf, _page!, _canvas!);
+
+    internal static void DrawRectStroke(PdfCanvas canvas, (float R, float G, float B) color, float width, float x, float y, float w, float h)
+    {
+        canvas.SaveState();
+        canvas.SetStrokeRgb(color.R, color.G, color.B);
+        canvas.SetLineWidth(width);
+        canvas.Rectangle(x, y, w, h);
+        canvas.Stroke();
+        canvas.RestoreState();
+    }
 }
 
 public sealed record FlowContext(PdfDocument Document, PdfPage Page, PdfCanvas Canvas);
+
+/// <summary>Handed to <see cref="FlowDocument.PageDecorator"/> for every new page.</summary>
+public sealed record FlowPageContext(PdfDocument Document, PdfPage Page, PdfCanvas Canvas, PdfRect PageSize, int PageNumber);
+
+public enum FlowVerticalAlignment
+{
+    Top,
+    Middle,
+    Bottom
+}
+
+/// <summary>A stroke definition: RGB color + line width. null anywhere means "no line".</summary>
+public readonly record struct FlowBorder((float R, float G, float B) Color, float Width);
 
 public abstract class FlowElement
 {
@@ -186,6 +244,21 @@ public sealed class FlowParagraph : FlowElement
 
     public (float R, float G, float B)? DefaultColor { get; set; }
 
+    /// <summary>
+    /// When set, the paragraph is drawn as a boxed block: a stroked rectangle around the text
+    /// with <see cref="BoxPadding"/> inside. The box shrinks to the widest line and is placed by
+    /// <see cref="BlockAlignment"/> within the available width (iText's SetBorder + HorizontalAlignment).
+    /// </summary>
+    public FlowBorder? Border { get; set; }
+
+    public float BoxPadding { get; set; }
+
+    /// <summary>Horizontal placement of a boxed paragraph inside its container. Ignored without Border.</summary>
+    public TextHorizontalAlignment BlockAlignment { get; set; } = TextHorizontalAlignment.Left;
+
+    /// <summary>When true the box spans the full available width instead of shrinking to the text.</summary>
+    public bool BoxFullWidth { get; set; }
+
     public FlowParagraph Add(FlowText run)
     {
         _runs.Add(run);
@@ -209,9 +282,30 @@ public sealed class FlowParagraph : FlowElement
             run.Uri);
     }
 
+    private bool IsSingleStyle()
+    {
+        if (_runs.Count <= 1)
+        {
+            return true;
+        }
+
+        var first = Style(0);
+        for (var i = 1; i < _runs.Count; i++)
+        {
+            var s = Style(i);
+            if (!ReferenceEquals(s.Font, first.Font) || s.Size != first.Size || s.Color != first.Color || s.Underline != first.Underline || s.Uri != first.Uri)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // ---- single-style path (unchanged behavior) ----
+
     private List<string> WrapAll(float width, out PdfFont font, out float size)
     {
-        // The suite's paragraphs are single-style; wrap the concatenated text with run 0's style.
         font = StandardFont.Helvetica;
         size = 12f;
         if (_runs.Count == 0)
@@ -226,18 +320,234 @@ public sealed class FlowParagraph : FlowElement
         return PdfCanvasTextExtensions.WrapLines(font, size, text, Math.Max(1f, width));
     }
 
+    // ---- mixed-style path ----
+
+    private readonly record struct Segment(string Text, int RunIndex);
+
+    private sealed class Line
+    {
+        public List<Segment> Segments { get; } = new();
+        public float Width { get; set; }
+        public float MaxSize { get; set; }
+        public float Ascent { get; set; }
+        public float Descent { get; set; }
+    }
+
+    private float SegmentWidth(Segment segment)
+    {
+        var style = Style(segment.RunIndex);
+        return style.Font.GetWidth(segment.Text, style.Size);
+    }
+
+    private List<Line> WrapMixed(float width)
+    {
+        width = Math.Max(1f, width);
+        var lines = new List<Line>();
+        var current = new Line();
+
+        void Commit()
+        {
+            lines.Add(current);
+            current = new Line();
+        }
+
+        void Append(Segment segment)
+        {
+            var style = Style(segment.RunIndex);
+            current.Segments.Add(segment);
+            current.Width += SegmentWidth(segment);
+            current.MaxSize = Math.Max(current.MaxSize, style.Size);
+            current.Ascent = Math.Max(current.Ascent, style.Font.LayoutAscender * style.Size / 1000f);
+            current.Descent = Math.Min(current.Descent, style.Font.LayoutDescender * style.Size / 1000f);
+        }
+
+        for (var runIndex = 0; runIndex < _runs.Count; runIndex++)
+        {
+            var text = _runs[runIndex].Text.Replace("\r\n", "\n");
+            var paragraphs = text.Split('\n');
+            for (var p = 0; p < paragraphs.Length; p++)
+            {
+                if (p > 0)
+                {
+                    Commit();
+                }
+
+                // Tokenize into words and the spaces between them so spaces stay attached to the
+                // preceding word (a trailing space at a line end is harmless).
+                var tokens = Tokenize(paragraphs[p]);
+                foreach (var token in tokens)
+                {
+                    var segment = new Segment(token, runIndex);
+                    var tokenWidth = SegmentWidth(segment);
+                    var isSpace = token == " ";
+
+                    if (current.Segments.Count > 0 && !isSpace && current.Width + tokenWidth > width)
+                    {
+                        // Drop a trailing space segment before breaking.
+                        TrimTrailingSpace(current);
+                        Commit();
+                    }
+
+                    if (!isSpace && tokenWidth > width)
+                    {
+                        // Word alone too wide: split by characters.
+                        var piece = "";
+                        foreach (var c in token)
+                        {
+                            var candidate = piece + c;
+                            if (piece.Length > 0 && Style(runIndex).Font.GetWidth(candidate, Style(runIndex).Size) + current.Width > width)
+                            {
+                                Append(new Segment(piece, runIndex));
+                                Commit();
+                                piece = "";
+                            }
+
+                            piece += c;
+                        }
+
+                        if (piece.Length > 0)
+                        {
+                            Append(new Segment(piece, runIndex));
+                        }
+
+                        continue;
+                    }
+
+                    if (isSpace && current.Segments.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    Append(segment);
+                }
+            }
+        }
+
+        TrimTrailingSpace(current);
+        if (current.Segments.Count > 0 || lines.Count == 0)
+        {
+            lines.Add(current);
+        }
+
+        return lines;
+    }
+
+    private void TrimTrailingSpace(Line line)
+    {
+        while (line.Segments.Count > 0 && line.Segments[^1].Text == " ")
+        {
+            line.Width -= SegmentWidth(line.Segments[^1]);
+            line.Segments.RemoveAt(line.Segments.Count - 1);
+        }
+    }
+
+    private static List<string> Tokenize(string text)
+    {
+        var tokens = new List<string>();
+        var start = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] == ' ')
+            {
+                if (i > start)
+                {
+                    tokens.Add(text.Substring(start, i - start));
+                }
+
+                tokens.Add(" ");
+                start = i + 1;
+            }
+        }
+
+        if (start < text.Length)
+        {
+            tokens.Add(text.Substring(start));
+        }
+
+        return tokens;
+    }
+
+    private float MixedLineHeight(Line line) => (line.MaxSize == 0 ? (DefaultFontSize ?? 12f) : line.MaxSize) * MultipliedLeading;
+
+    // ---- measure / draw ----
+
+    private float InnerWidth(float width) => Border is null ? width : Math.Max(1f, width - BoxPadding * 2f);
+
+    private float ContentHeight(float width)
+    {
+        var inner = InnerWidth(width);
+        if (IsSingleStyle())
+        {
+            var lines = WrapAll(inner, out _, out var size);
+            return lines.Count == 0 ? 0f : lines.Count * size * MultipliedLeading;
+        }
+
+        return WrapMixed(inner).Sum(MixedLineHeight);
+    }
+
+    private float ContentWidth(float width)
+    {
+        var inner = InnerWidth(width);
+        if (IsSingleStyle())
+        {
+            var lines = WrapAll(inner, out var font, out var size);
+            return lines.Count == 0 ? 0f : lines.Max(l => font.GetWidth(l, size));
+        }
+
+        var mixed = WrapMixed(inner);
+        return mixed.Count == 0 ? 0f : mixed.Max(l => l.Width);
+    }
+
     internal override float Measure(float width)
     {
-        var lines = WrapAll(width, out _, out var size);
-        if (lines.Count == 0)
+        var content = ContentHeight(width);
+        if (content == 0f)
         {
             return 0f;
         }
 
-        return lines.Count * size * MultipliedLeading;
+        return Border is null ? content : content + BoxPadding * 2f;
     }
 
     internal override void Draw(FlowContext context, float x, float top, float width)
+    {
+        var contentHeight = ContentHeight(width);
+        if (contentHeight == 0f)
+        {
+            return;
+        }
+
+        var innerX = x;
+        var innerTop = top;
+        var innerWidth = width;
+
+        if (Border is { } border)
+        {
+            var boxWidth = BoxFullWidth ? width : Math.Min(width, ContentWidth(width) + BoxPadding * 2f);
+            var boxX = BlockAlignment switch
+            {
+                TextHorizontalAlignment.Center => x + (width - boxWidth) / 2f,
+                TextHorizontalAlignment.Right => x + width - boxWidth,
+                _ => x
+            };
+            var boxHeight = contentHeight + BoxPadding * 2f;
+            FlowDocument.DrawRectStroke(context.Canvas, border.Color, border.Width, boxX, top - boxHeight, boxWidth, boxHeight);
+            innerX = boxX + BoxPadding;
+            innerTop = top - BoxPadding;
+            innerWidth = boxWidth - BoxPadding * 2f;
+        }
+
+        if (IsSingleStyle())
+        {
+            DrawSingle(context, innerX, innerTop, innerWidth);
+        }
+        else
+        {
+            DrawMixed(context, innerX, innerTop, innerWidth);
+        }
+    }
+
+    private void DrawSingle(FlowContext context, float x, float top, float width)
     {
         var lines = WrapAll(width, out var font, out var size);
         if (lines.Count == 0)
@@ -247,12 +557,10 @@ public sealed class FlowParagraph : FlowElement
 
         var style = Style(0);
         var lineHeight = size * MultipliedLeading;
-        var ascent = font.LayoutAscender * size / 1000f;
         var descent = font.LayoutDescender * size / 1000f;
+        var ascent = font.LayoutAscender * size / 1000f;
         var band = ascent - descent;
-        var firstBaseline = top - lineHeight + (lineHeight - band) / 2f - descent - (lineHeight - band) / 2f;
-        // Simplifies to top - lineHeight - descent; keep explicit for clarity of intent.
-        firstBaseline = top - lineHeight - descent;
+        var firstBaseline = top - lineHeight - descent;
 
         var canvas = context.Canvas;
         canvas.SaveState();
@@ -298,6 +606,64 @@ public sealed class FlowParagraph : FlowElement
         canvas.RestoreState();
     }
 
+    private void DrawMixed(FlowContext context, float x, float top, float width)
+    {
+        var lines = WrapMixed(width);
+        var canvas = context.Canvas;
+        var cursorTop = top;
+
+        foreach (var line in lines)
+        {
+            var lineHeight = MixedLineHeight(line);
+            var baseline = cursorTop - lineHeight - line.Descent;
+            var drawX = Alignment switch
+            {
+                TextHorizontalAlignment.Center => x + (width - line.Width) / 2f,
+                TextHorizontalAlignment.Right => x + width - line.Width,
+                _ => x
+            };
+
+            foreach (var segment in line.Segments)
+            {
+                var style = Style(segment.RunIndex);
+                var segmentWidth = style.Font.GetWidth(segment.Text, style.Size);
+
+                canvas.SaveState();
+                if (style.Color is { } color)
+                {
+                    canvas.SetFillRgb(color.R, color.G, color.B);
+                    canvas.SetStrokeRgb(color.R, color.G, color.B);
+                }
+
+                canvas.BeginText();
+                canvas.SetFontAndSize(style.Font, style.Size);
+                canvas.SetTextMatrix(1, 0, 0, 1, drawX, baseline);
+                canvas.ShowText(segment.Text);
+                canvas.EndText();
+
+                if (style.Underline)
+                {
+                    canvas.SetLineWidth(Math.Max(0.5f, style.Size / 15f));
+                    canvas.MoveTo(drawX, baseline - style.Size * 0.12f);
+                    canvas.LineTo(drawX + segmentWidth, baseline - style.Size * 0.12f);
+                    canvas.Stroke();
+                }
+
+                if (!string.IsNullOrEmpty(style.Uri))
+                {
+                    var segDescent = style.Font.LayoutDescender * style.Size / 1000f;
+                    var segBand = style.Font.LayoutAscender * style.Size / 1000f - segDescent;
+                    AddLinkAnnotation(context, style.Uri!, drawX, baseline + segDescent, segmentWidth, segBand);
+                }
+
+                canvas.RestoreState();
+                drawX += segmentWidth;
+            }
+
+            cursorTop -= lineHeight;
+        }
+    }
+
     private static void AddLinkAnnotation(FlowContext context, string uri, float x, float y, float width, float height)
     {
         var action = new CosDictionary();
@@ -330,11 +696,56 @@ public sealed class FlowImage : FlowElement
         _drawHeight = drawHeight;
     }
 
+    /// <summary>Horizontal placement of the image inside the available width.</summary>
+    public TextHorizontalAlignment Alignment { get; set; } = TextHorizontalAlignment.Left;
+
     internal override float Measure(float width) => _drawHeight;
 
     internal override void Draw(FlowContext context, float x, float top, float width)
     {
-        context.Canvas.AddImageFittedIntoRectangle(_image, new PdfRect(x, top - _drawHeight, _drawWidth, _drawHeight));
+        var drawX = Alignment switch
+        {
+            TextHorizontalAlignment.Center => x + (width - _drawWidth) / 2f,
+            TextHorizontalAlignment.Right => x + width - _drawWidth,
+            _ => x
+        };
+        context.Canvas.AddImageFittedIntoRectangle(_image, new PdfRect(drawX, top - _drawHeight, _drawWidth, _drawHeight));
+    }
+}
+
+/// <summary>
+/// Places a form XObject (a barcode, QR code, or any reusable content) scaled to a fixed draw size.
+/// The form's BBox is mapped onto the draw rectangle.
+/// </summary>
+public sealed class FlowFormXObject : FlowElement
+{
+    private readonly PdfFormXObject _form;
+    private readonly float _drawWidth;
+    private readonly float _drawHeight;
+
+    public FlowFormXObject(PdfFormXObject form, float drawWidth, float drawHeight)
+    {
+        _form = form;
+        _drawWidth = drawWidth;
+        _drawHeight = drawHeight;
+    }
+
+    public TextHorizontalAlignment Alignment { get; set; } = TextHorizontalAlignment.Left;
+
+    internal override float Measure(float width) => _drawHeight;
+
+    internal override void Draw(FlowContext context, float x, float top, float width)
+    {
+        var bbox = _form.BBox ?? new PdfRect(0, 0, 1, 1);
+        var drawX = Alignment switch
+        {
+            TextHorizontalAlignment.Center => x + (width - _drawWidth) / 2f,
+            TextHorizontalAlignment.Right => x + width - _drawWidth,
+            _ => x
+        };
+        var sx = _drawWidth / Math.Max(1e-6f, bbox.Width);
+        var sy = _drawHeight / Math.Max(1e-6f, bbox.Height);
+        context.Canvas.AddFormXObject(_form, sx, 0, 0, sy, drawX - bbox.X * sx, top - _drawHeight - bbox.Y * sy);
     }
 }
 
@@ -342,13 +753,15 @@ public sealed class FlowLineSeparator : FlowElement
 {
     public float LineWidth { get; set; } = 0.5f;
 
+    public (float R, float G, float B) Color { get; set; } = (0f, 0f, 0f);
+
     internal override float Measure(float width) => LineWidth;
 
     internal override void Draw(FlowContext context, float x, float top, float width)
     {
         var canvas = context.Canvas;
         canvas.SaveState();
-        canvas.SetStrokeRgb(0, 0, 0);
+        canvas.SetStrokeRgb(Color.R, Color.G, Color.B);
         canvas.SetLineWidth(LineWidth);
         canvas.MoveTo(x, top - LineWidth / 2f);
         canvas.LineTo(x + width, top - LineWidth / 2f);
@@ -370,18 +783,59 @@ public sealed class FlowCell
 
     public IReadOnlyList<FlowElement> Children => _children;
 
-    /// <summary>null = the default 0.5pt black grid border; use SetNoBorder or SetBorder to override.</summary>
+    /// <summary>null = the default 0.5pt black grid border; use NoBorder or per-side borders to override.</summary>
     public ((float R, float G, float B) Color, float Width)? Border { get; set; }
 
     public bool NoBorder { get; set; }
 
+    /// <summary>
+    /// Per-side overrides. When any is set it wins over <see cref="Border"/>/<see cref="NoBorder"/>
+    /// for that side; a set-but-null value means "no line on this side".
+    /// </summary>
+    public FlowBorder? BorderTop { get; set; }
+
+    public FlowBorder? BorderBottom { get; set; }
+
+    public FlowBorder? BorderLeft { get; set; }
+
+    public FlowBorder? BorderRight { get; set; }
+
+    private bool _sidesSet;
+
+    /// <summary>Sets all four sides explicitly; pass null for a side to suppress it.</summary>
+    public FlowCell SetBorders(FlowBorder? top, FlowBorder? right, FlowBorder? bottom, FlowBorder? left)
+    {
+        BorderTop = top;
+        BorderRight = right;
+        BorderBottom = bottom;
+        BorderLeft = left;
+        _sidesSet = true;
+        return this;
+    }
+
     public float Padding { get; set; } = 2f;
 
+    public float? PaddingTop { get; set; }
+
+    public float? PaddingRight { get; set; }
+
     public float? PaddingBottom { get; set; }
+
+    public float? PaddingLeft { get; set; }
+
+    internal float PadTop => PaddingTop ?? Padding;
+
+    internal float PadRight => PaddingRight ?? Padding;
+
+    internal float PadBottom => PaddingBottom ?? Padding;
+
+    internal float PadLeft => PaddingLeft ?? Padding;
 
     public (float R, float G, float B)? Background { get; set; }
 
     public TextHorizontalAlignment? TextAlignment { get; set; }
+
+    public FlowVerticalAlignment VerticalAlignment { get; set; } = FlowVerticalAlignment.Top;
 
     public PdfFont? DefaultFont { get; set; }
 
@@ -410,7 +864,34 @@ public sealed class FlowCell
                     paragraph.Alignment = TextAlignment.Value;
                 }
             }
+            else if (child is FlowImage image)
+            {
+                if (TextAlignment != null && image.Alignment == TextHorizontalAlignment.Left)
+                {
+                    image.Alignment = TextAlignment.Value;
+                }
+            }
+            else if (child is FlowFormXObject form)
+            {
+                if (TextAlignment != null && form.Alignment == TextHorizontalAlignment.Left)
+                {
+                    form.Alignment = TextAlignment.Value;
+                }
+            }
         }
+    }
+
+    internal (FlowBorder? Top, FlowBorder? Right, FlowBorder? Bottom, FlowBorder? Left) ResolveBorders()
+    {
+        if (_sidesSet)
+        {
+            return (BorderTop, BorderRight, BorderBottom, BorderLeft);
+        }
+
+        FlowBorder? all = NoBorder
+            ? null
+            : Border is { } b ? new FlowBorder(b.Color, b.Width) : new FlowBorder((0f, 0f, 0f), 0.5f);
+        return (BorderTop ?? all, BorderRight ?? all, BorderBottom ?? all, BorderLeft ?? all);
     }
 }
 
@@ -431,13 +912,18 @@ public sealed class FlowTable : FlowElement
         _percentColumns = percentColumns;
     }
 
-    /// <summary>When set, FlowDocument moves the whole table to a new page rather than splitting it,
-    /// as long as it fits on one page.</summary>
-    public bool KeepTogether { get; set; }
-
     internal IReadOnlyList<Row> HeaderRows => _headerRows;
 
     internal IReadOnlyList<Row> BodyRows => _bodyRows;
+
+    /// <summary>Outer border stroked around the whole table (each page segment when it breaks).</summary>
+    public FlowBorder? Border { get; set; }
+
+    /// <summary>
+    /// When true, the table moves to a new page rather than splitting across pages, provided it
+    /// fits on one page by itself. Tables taller than a page still break row by row.
+    /// </summary>
+    public bool KeepTogether { get; set; }
 
     public FlowTable AddHeaderCell(FlowCell cell)
     {
@@ -484,10 +970,9 @@ public sealed class FlowTable : FlowElement
         var height = 0f;
         foreach (var (cell, columnIndex) in row.Cells)
         {
-            var innerWidth = CellWidth(widths, columnIndex, cell.Colspan) - cell.Padding * 2f;
+            var innerWidth = CellWidth(widths, columnIndex, cell.Colspan) - cell.PadLeft - cell.PadRight;
             var contentHeight = MeasureCellContent(cell, innerWidth);
-            var padBottom = cell.PaddingBottom ?? cell.Padding;
-            height = Math.Max(height, contentHeight + cell.Padding + padBottom);
+            height = Math.Max(height, contentHeight + cell.PadTop + cell.PadBottom);
         }
 
         return height;
@@ -534,31 +1019,48 @@ public sealed class FlowTable : FlowElement
                 canvas.RestoreState();
             }
 
-            if (!cell.NoBorder)
+            var (bTop, bRight, bBottom, bLeft) = cell.ResolveBorders();
+            if (bTop != null && bTop == bRight && bRight == bBottom && bBottom == bLeft)
             {
-                var (color, borderWidth) = cell.Border ?? ((0f, 0f, 0f), 0.5f);
-                canvas.SaveState();
-                canvas.SetStrokeRgb(color.R, color.G, color.B);
-                canvas.SetLineWidth(borderWidth);
-                canvas.Rectangle(x, top - rowHeight, cellWidth, rowHeight);
-                canvas.Stroke();
-                canvas.RestoreState();
+                FlowDocument.DrawRectStroke(canvas, bTop.Value.Color, bTop.Value.Width, x, top - rowHeight, cellWidth, rowHeight);
+            }
+            else
+            {
+                DrawSide(canvas, bTop, x, top, x + cellWidth, top);
+                DrawSide(canvas, bBottom, x, top - rowHeight, x + cellWidth, top - rowHeight);
+                DrawSide(canvas, bLeft, x, top, x, top - rowHeight);
+                DrawSide(canvas, bRight, x + cellWidth, top, x + cellWidth, top - rowHeight);
             }
 
-            var childTop = top - cell.Padding;
-            var innerX = x + cell.Padding;
-            var innerWidth = cellWidth - cell.Padding * 2f;
+            var innerX = x + cell.PadLeft;
+            var innerWidth = cellWidth - cell.PadLeft - cell.PadRight;
+            var contentHeight = MeasureCellContent(cell, innerWidth);
+            var available = rowHeight - cell.PadTop - cell.PadBottom;
+            var offset = cell.VerticalAlignment switch
+            {
+                FlowVerticalAlignment.Middle => Math.Max(0f, (available - contentHeight) / 2f),
+                FlowVerticalAlignment.Bottom => Math.Max(0f, available - contentHeight),
+                _ => 0f
+            };
+            var childTop = top - cell.PadTop - offset;
+
             foreach (var child in cell.Children)
             {
                 childTop -= child.MarginTop;
                 if (child is FlowTable nested)
                 {
                     var nestedWidths = nested.ResolveColumnWidths(innerWidth);
+                    var nestedTop = childTop;
                     foreach (var nestedRow in nested.HeaderRows.Concat(nested.BodyRows))
                     {
                         var nestedHeight = nested.MeasureRow(nestedRow, nestedWidths);
                         nested.DrawRow(context, nestedRow, nestedWidths, innerX, childTop);
                         childTop -= nestedHeight;
+                    }
+
+                    if (nested.Border is { } nb && nestedTop > childTop)
+                    {
+                        FlowDocument.DrawRectStroke(canvas, nb.Color, nb.Width, innerX, childTop, innerWidth, nestedTop - childTop);
                     }
                 }
                 else
@@ -573,6 +1075,22 @@ public sealed class FlowTable : FlowElement
         }
     }
 
+    private static void DrawSide(PdfCanvas canvas, FlowBorder? border, float x1, float y1, float x2, float y2)
+    {
+        if (border is not { } b)
+        {
+            return;
+        }
+
+        canvas.SaveState();
+        canvas.SetStrokeRgb(b.Color.R, b.Color.G, b.Color.B);
+        canvas.SetLineWidth(b.Width);
+        canvas.MoveTo(x1, y1);
+        canvas.LineTo(x2, y2);
+        canvas.Stroke();
+        canvas.RestoreState();
+    }
+
     internal override float Measure(float width)
     {
         var widths = ResolveColumnWidths(width);
@@ -583,11 +1101,17 @@ public sealed class FlowTable : FlowElement
     {
         // Tables are paginated row-by-row by FlowDocument; direct Draw renders without breaks.
         var widths = ResolveColumnWidths(width);
+        var start = top;
         foreach (var row in _headerRows.Concat(_bodyRows))
         {
             var height = MeasureRow(row, widths);
             DrawRow(context, row, widths, x, top);
             top -= height;
+        }
+
+        if (Border is { } border && start > top)
+        {
+            FlowDocument.DrawRectStroke(context.Canvas, border.Color, border.Width, x, top, width, start - top);
         }
     }
 }

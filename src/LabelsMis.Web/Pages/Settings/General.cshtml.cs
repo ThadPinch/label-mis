@@ -13,7 +13,7 @@ namespace LabelsMis.Web.Pages.Settings;
 public class GeneralModel(GeneralSettingsService generalSettings) : PageModel
 {
     private static readonly string[] AllowedLogoTypes =
-        ["image/png", "image/jpeg", "image/gif", "image/webp"];
+        ["image/png", "image/jpeg", "image/gif"];
     private const long MaxLogoBytes = 2 * 1024 * 1024; // 2 MB
 
     [BindProperty] public GeneralSettingsPageInput Input { get; set; } = new();
@@ -53,7 +53,7 @@ public class GeneralModel(GeneralSettingsService generalSettings) : PageModel
         {
             if (!AllowedLogoTypes.Contains(LogoUpload.ContentType))
             {
-                ModelState.AddModelError(nameof(LogoUpload), "Logo must be a PNG, JPEG, GIF, or WebP image.");
+                ModelState.AddModelError(nameof(LogoUpload), "Logo must be a PNG, JPEG, or GIF image.");
             }
             else if (LogoUpload.Length > MaxLogoBytes)
             {

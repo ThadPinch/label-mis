@@ -109,9 +109,9 @@
                     <p class="text-muted mb-0">No logo uploaded yet.</p>
                 }
             </div>
-            <input asp-for="LogoUpload" type="file" accept="image/*" class="form-control mt-2" />
+            <input asp-for="LogoUpload" type="file" accept="image/png,image/jpeg,image/gif" class="form-control mt-2" />
             <span asp-validation-for="LogoUpload" class="text-danger"></span>
-            <div class="form-text">PNG, JPEG, GIF, or WebP up to 2&nbsp;MB. Uploading replaces the current logo when you save.</div>
+            <div class="form-text">PNG, JPEG, or GIF up to 2&nbsp;MB. Uploading replaces the current logo when you save.</div>
             @if (Model.LogoDataUri is not null)
             {
                 <button type="submit" asp-page-handler="RemoveLogo" class="btn btn-sm btn-outline-danger mt-2"

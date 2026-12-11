@@ -1,13 +1,12 @@
 using FrontEndSuite.PdfPlatform.Cos;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
+using FrontEndSuite.PdfPlatform.Imaging;
 
 namespace FrontEndSuite.PdfPlatform.Document;
 
 /// <summary>
-/// An image XObject. JPEG bytes embed as DCTDecode passthrough; every other format is decoded
-/// with ImageSharp into raw RGB pixels (flate-compressed at save) plus an SMask when alpha is
-/// present. Pixel work stays in ImageSharp by design — this class never decodes DCT/JPX itself.
+/// An image XObject. JPEG bytes embed as DCTDecode passthrough; PNG, GIF and BMP are decoded by
+/// the platform's own codecs (<see cref="ImageDecoder"/>) into raw gray or RGB pixels
+/// (flate-compressed at save) plus an SMask when any pixel is transparent.
 /// </summary>
 public sealed class PdfImageXObject
 {
@@ -98,8 +97,9 @@ public sealed class PdfImageXObject
     }
 
     /// <summary>
-    /// Embeds encoded image bytes (PNG, JPEG, ...). JPEG passes through untouched as DCTDecode;
-    /// anything else is decoded via ImageSharp to DeviceRGB pixels with an SMask when alpha exists.
+    /// Embeds encoded image bytes (PNG, JPEG, GIF, BMP). JPEG passes through untouched as DCTDecode;
+    /// anything else is decoded to DeviceGray or DeviceRGB pixels with an SMask when alpha exists.
+    /// Other formats throw <see cref="NotSupportedException"/> naming the format.
     /// </summary>
     public static PdfImageXObject Create(PdfDocument document, byte[] imageBytes)
     {
@@ -145,34 +145,47 @@ public sealed class PdfImageXObject
 
     private static PdfImageXObject CreateFromDecodedPixels(PdfDocument document, byte[] imageBytes)
     {
-        using var image = SixLabors.ImageSharp.Image.Load<Rgba32>(imageBytes);
+        var image = ImageDecoder.Decode(imageBytes);
         var width = image.Width;
         var height = image.Height;
+        var pixelCount = width * height;
 
-        var rgb = new byte[width * height * 3];
-        var alpha = new byte[width * height];
-        var hasAlpha = false;
+        // Gray stays gray (a third of the data); color and alpha split into color + soft mask.
+        var isGray = image.Channels == 1 || (image.Channels == 4 && IsGrayRgba(image.Pixels));
+        var color = new byte[pixelCount * (isGray ? 1 : 3)];
+        byte[]? alpha = null;
+        var source = image.Pixels;
 
-        image.ProcessPixelRows(accessor =>
+        if (image.Channels == 4)
         {
-            for (var y = 0; y < height; y++)
+            alpha = new byte[pixelCount];
+            var hasAlpha = false;
+            for (int i = 0, s = 0; i < pixelCount; i++, s += 4)
             {
-                var row = accessor.GetRowSpan(y);
-                for (var x = 0; x < width; x++)
+                if (isGray)
                 {
-                    var pixel = row[x];
-                    var i = (y * width + x) * 3;
-                    rgb[i] = pixel.R;
-                    rgb[i + 1] = pixel.G;
-                    rgb[i + 2] = pixel.B;
-                    alpha[y * width + x] = pixel.A;
-                    if (pixel.A != 255)
-                    {
-                        hasAlpha = true;
-                    }
+                    color[i] = source[s];
                 }
+                else
+                {
+                    color[i * 3] = source[s];
+                    color[i * 3 + 1] = source[s + 1];
+                    color[i * 3 + 2] = source[s + 2];
+                }
+
+                alpha[i] = source[s + 3];
+                hasAlpha |= source[s + 3] != 255;
             }
-        });
+
+            if (!hasAlpha)
+            {
+                alpha = null;
+            }
+        }
+        else
+        {
+            Buffer.BlockCopy(source, 0, color, 0, color.Length);
+        }
 
         var stream = new CosStream();
         stream.Put(CosNames.Type, CosNames.XObject);
@@ -180,10 +193,10 @@ public sealed class PdfImageXObject
         stream.Put(CosNames.Width, new CosNumber(width));
         stream.Put(CosNames.Height, new CosNumber(height));
         stream.Put(CosNames.BitsPerComponent, new CosNumber(8));
-        stream.Put(CosNames.ColorSpace, CosNames.DeviceRGB);
-        stream.SetData(rgb);
+        stream.Put(CosNames.ColorSpace, isGray ? CosNames.DeviceGray : CosNames.DeviceRGB);
+        stream.SetData(color);
 
-        if (hasAlpha)
+        if (alpha != null)
         {
             var smask = new CosStream();
             smask.Put(CosNames.Type, CosNames.XObject);
@@ -197,6 +210,20 @@ public sealed class PdfImageXObject
         }
 
         return new PdfImageXObject(stream);
+    }
+
+    /// <summary>True when every RGBA pixel has R = G = B (a gray+alpha PNG decodes this way).</summary>
+    private static bool IsGrayRgba(byte[] pixels)
+    {
+        for (var i = 0; i < pixels.Length; i += 4)
+        {
+            if (pixels[i] != pixels[i + 1] || pixels[i] != pixels[i + 2])
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static (int Width, int Height, int Precision, int Components, bool AdobeMarker) ParseJpegHeader(byte[] data)

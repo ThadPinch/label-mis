@@ -28,6 +28,7 @@ public sealed class ContentStreamProcessor
     private PdfMatrix _textMatrix = PdfMatrix.Identity;
     private PdfMatrix _textLineMatrix = PdfMatrix.Identity;
     private PathBuilder _path = new();
+    private bool _pendingClip;
 
     public ContentStreamProcessor(IContentListener listener)
     {
@@ -57,6 +58,7 @@ public sealed class ContentStreamProcessor
         _textMatrix = PdfMatrix.Identity;
         _textLineMatrix = PdfMatrix.Identity;
         _path = new PathBuilder();
+        _pendingClip = false;
     }
 
     private void Execute(byte[] content, CosDictionary? resources, int depth)
@@ -120,6 +122,50 @@ public sealed class ContentStreamProcessor
                 break;
             case "gs":
                 ApplyExtGState(operands, resources);
+                break;
+
+            // ---- Color ----
+            case "CS":
+                if (operands.Count >= 1 && operands[^1] is CosName strokeSpace)
+                {
+                    _state.StrokeSpace = ResolveColorSpace(strokeSpace, resources);
+                    _state.StrokeColor = InitialColor(_state.StrokeSpace);
+                }
+
+                break;
+            case "cs":
+                if (operands.Count >= 1 && operands[^1] is CosName fillSpace)
+                {
+                    _state.FillSpace = ResolveColorSpace(fillSpace, resources);
+                    _state.FillColor = InitialColor(_state.FillSpace);
+                }
+
+                break;
+            case "SC":
+            case "SCN":
+                _state.StrokeColor = ColorFromOperands(_state.StrokeSpace, operands);
+                break;
+            case "sc":
+            case "scn":
+                _state.FillColor = ColorFromOperands(_state.FillSpace, operands);
+                break;
+            case "G":
+                SetDeviceColor(stroke: true, DeviceGraySpace, operands, 1);
+                break;
+            case "g":
+                SetDeviceColor(stroke: false, DeviceGraySpace, operands, 1);
+                break;
+            case "RG":
+                SetDeviceColor(stroke: true, DeviceRgbSpace, operands, 3);
+                break;
+            case "rg":
+                SetDeviceColor(stroke: false, DeviceRgbSpace, operands, 3);
+                break;
+            case "K":
+                SetDeviceColor(stroke: true, DeviceCmykSpace, operands, 4);
+                break;
+            case "k":
+                SetDeviceColor(stroke: false, DeviceCmykSpace, operands, 4);
                 break;
 
             // ---- Path construction ----
@@ -195,7 +241,8 @@ public sealed class ContentStreamProcessor
                 break;
             case "W":
             case "W*":
-                break; // clip changes carry no render event for our consumers
+                _pendingClip = true; // takes effect with the next painting operator (normally n)
+                break;
 
             // ---- Text ----
             case "BT":
@@ -345,15 +392,92 @@ public sealed class ContentStreamProcessor
             _path.Close();
         }
 
+        var path = _path.Build();
         _listener.OnPath(new PathRenderEvent
         {
-            Path = _path.Build(),
+            Path = path,
             Operation = operation,
             LineWidth = _state.LineWidth,
             Ctm = _state.Ctm,
-            Tags = SnapshotTags()
+            Tags = SnapshotTags(),
+            IsClip = _pendingClip,
+            StrokeColor = _state.StrokeColor,
+            FillColor = _state.FillColor,
+            StrokeOverprint = _state.StrokeOverprint,
+            FillOverprint = _state.FillOverprint,
+            ClipBounds = _state.ClipBounds
         });
+        if (_pendingClip && PathBounds(path, _state.Ctm) is { } clipBox)
+        {
+            IntersectClip(clipBox);
+        }
+
         _path = new PathBuilder();
+        _pendingClip = false;
+    }
+
+    /// <summary>Narrows the current clip box to <paramref name="box"/> (page space).</summary>
+    private void IntersectClip(PdfRect box)
+    {
+        if (_state.ClipBounds is not { } current)
+        {
+            _state.ClipBounds = box;
+            return;
+        }
+
+        var left = Math.Max(current.Left, box.Left);
+        var bottom = Math.Max(current.Bottom, box.Bottom);
+        var right = Math.Max(left, Math.Min(current.Right, box.Right));
+        var top = Math.Max(bottom, Math.Min(current.Top, box.Top));
+        _state.ClipBounds = new PdfRect(left, bottom, right - left, top - bottom);
+    }
+
+    /// <summary>Page-space box around a rectangle moved by <paramref name="ctm"/> (any rotation or skew).</summary>
+    private static PdfRect TransformBox(PdfRect box, PdfMatrix ctm)
+    {
+        var (x1, y1) = ctm.Transform(box.Left, box.Bottom);
+        var (x2, y2) = ctm.Transform(box.Right, box.Bottom);
+        var (x3, y3) = ctm.Transform(box.Right, box.Top);
+        var (x4, y4) = ctm.Transform(box.Left, box.Top);
+        return PdfRect.FromCorners(
+            Math.Min(Math.Min(x1, x2), Math.Min(x3, x4)),
+            Math.Min(Math.Min(y1, y2), Math.Min(y3, y4)),
+            Math.Max(Math.Max(x1, x2), Math.Max(x3, x4)),
+            Math.Max(Math.Max(y1, y2), Math.Max(y3, y4)));
+    }
+
+    /// <summary>Page-space box around a path and its curve control points (which bound the curves); null when empty.</summary>
+    private static PdfRect? PathBounds(PdfPath path, PdfMatrix ctm)
+    {
+        var minX = float.MaxValue;
+        var minY = float.MaxValue;
+        var maxX = float.MinValue;
+        var maxY = float.MinValue;
+        foreach (var subpath in path.Subpaths)
+        {
+            Add(subpath.Start);
+            foreach (var segment in subpath.Segments)
+            {
+                if (segment.IsCurve)
+                {
+                    Add(segment.Control1);
+                    Add(segment.Control2);
+                }
+
+                Add(segment.End);
+            }
+        }
+
+        return minX <= maxX ? PdfRect.FromCorners(minX, minY, maxX, maxY) : null;
+
+        void Add(PdfPoint point)
+        {
+            var (x, y) = ctm.Transform(point.X, point.Y);
+            minX = Math.Min(minX, x);
+            minY = Math.Min(minY, y);
+            maxX = Math.Max(maxX, x);
+            maxY = Math.Max(maxY, y);
+        }
     }
 
     private void EmitText(CosString text)
@@ -413,6 +537,12 @@ public sealed class ContentStreamProcessor
                         matrix.GetAsFloat(0) ?? 1, matrix.GetAsFloat(1) ?? 0,
                         matrix.GetAsFloat(2) ?? 0, matrix.GetAsFloat(3) ?? 1,
                         matrix.GetAsFloat(4) ?? 0, matrix.GetAsFloat(5) ?? 0).Multiply(_state.Ctm);
+                }
+
+                // A form's content is clipped to its BBox, in the form's space.
+                if (PdfRect.FromCosArray(stream.GetAsArray(CosNames.BBox)) is { } bbox)
+                {
+                    IntersectClip(TransformBox(bbox, _state.Ctm));
                 }
 
                 var formResources = stream.GetAsDictionary(CosNames.Resources) ?? resources;
@@ -553,6 +683,18 @@ public sealed class ContentStreamProcessor
         {
             _state.Font = fontEntry.GetAsDictionary(0);
             _state.FontSize = fontEntry.GetAsFloat(1) ?? _state.FontSize;
+        }
+
+        // /OP sets both, /op then overrides filling (PDF 32000-1 8.6.7 / table 58).
+        if (gs.GetAsBool(CosNames.OP) is { } strokeOverprint)
+        {
+            _state.StrokeOverprint = strokeOverprint;
+            _state.FillOverprint = strokeOverprint;
+        }
+
+        if (gs.GetAsBool(CosNames.op) is { } fillOverprint)
+        {
+            _state.FillOverprint = fillOverprint;
         }
     }
 
@@ -777,6 +919,15 @@ public sealed class ContentStreamProcessor
         public float FontSize;
         public int TextRenderMode;
         public float Leading;
+        public ColorSpaceInfo StrokeSpace = DeviceGraySpace;
+        public ColorSpaceInfo FillSpace = DeviceGraySpace;
+        public PdfPaintColor StrokeColor = PdfPaintColor.Black;
+        public PdfPaintColor FillColor = PdfPaintColor.Black;
+        public bool StrokeOverprint;
+        public bool FillOverprint;
+
+        /// <summary>Page-space box of the current clip; null when nothing clips.</summary>
+        public PdfRect? ClipBounds;
 
         public GraphicsState Clone() => (GraphicsState)MemberwiseClone();
     }
@@ -786,24 +937,27 @@ public sealed class ContentStreamProcessor
         private readonly List<PdfSubpath> _subpaths = new();
         private PdfSubpath? _current;
 
-        public PdfPoint CurrentPoint => _current?.CurrentPoint ?? default;
+        /// <summary>The end of the last segment; after h or re, the start of the subpath it closed.</summary>
+        public PdfPoint CurrentPoint { get; private set; }
 
         public void MoveTo(float x, float y)
         {
             _current = new PdfSubpath(new PdfPoint(x, y));
             _subpaths.Add(_current);
+            CurrentPoint = _current.Start;
         }
 
         public void LineTo(float x, float y)
         {
-            EnsureCurrent();
-            _current!.AddLine(new PdfPoint(x, y));
+            var end = new PdfPoint(x, y);
+            OpenSubpath().AddLine(end);
+            CurrentPoint = end;
         }
 
         public void CurveTo(PdfPoint control1, PdfPoint control2, PdfPoint end)
         {
-            EnsureCurrent();
-            _current!.AddCurve(control1, control2, end);
+            OpenSubpath().AddCurve(control1, control2, end);
+            CurrentPoint = end;
         }
 
         public void Close()
@@ -811,6 +965,7 @@ public sealed class ContentStreamProcessor
             if (_current != null)
             {
                 _current.IsClosed = true;
+                CurrentPoint = _current.Start;
             }
         }
 
@@ -823,16 +978,167 @@ public sealed class ContentStreamProcessor
             rect.AddLine(new PdfPoint(x, y));
             _subpaths.Add(rect);
             _current = rect;
+            CurrentPoint = rect.Start;
         }
 
         public PdfPath Build() => new(_subpaths.ToArray());
 
-        private void EnsureCurrent()
+        /// <summary>
+        /// The subpath the next segment belongs to. A segment appended after h (or re) begins a new subpath at the
+        /// current point instead of extending the closed one (PDF 32000-1 8.5.2.1); with no m at all it starts at 0,0.
+        /// </summary>
+        private PdfSubpath OpenSubpath()
         {
-            if (_current == null)
+            if (_current == null || _current.IsClosed)
             {
-                MoveTo(0f, 0f);
+                MoveTo(CurrentPoint.X, CurrentPoint.Y);
             }
+
+            return _current!;
+        }
+    }
+
+    // ---- Color spaces ----
+
+    /// <summary>What a color space paints: its family, its colorants (Separation/DeviceN, or those of the base
+    /// of an Indexed or uncolored Pattern space) and how many operands a color in it takes.</summary>
+    private sealed record ColorSpaceInfo(string Family, IReadOnlyList<string> Colorants, int ComponentCount);
+
+    private static readonly string[] NoColorants = Array.Empty<string>();
+    private static readonly ColorSpaceInfo DeviceGraySpace = new("DeviceGray", NoColorants, 1);
+    private static readonly ColorSpaceInfo DeviceRgbSpace = new("DeviceRGB", NoColorants, 3);
+    private static readonly ColorSpaceInfo DeviceCmykSpace = new("DeviceCMYK", NoColorants, 4);
+    private static readonly ColorSpaceInfo PatternSpace = new("Pattern", NoColorants, 0);
+    private static readonly ColorSpaceInfo UnknownSpace = new("Unknown", NoColorants, 0);
+
+    private readonly Dictionary<CosObject, ColorSpaceInfo> _colorSpaceCache = new(ReferenceEqualityComparer.Instance);
+
+    private ColorSpaceInfo ResolveColorSpace(CosName name, CosDictionary? resources)
+    {
+        if (DescribeDeviceSpace(name) is { } device)
+        {
+            return device;
+        }
+
+        var entry = resources?.GetAsDictionary(CosNames.ColorSpace)?.Get(name);
+        return entry == null ? UnknownSpace : DescribeColorSpace(entry, depth: 0);
+    }
+
+    private static ColorSpaceInfo? DescribeDeviceSpace(CosName name) => name.Value switch
+    {
+        "DeviceGray" => DeviceGraySpace,
+        "DeviceRGB" => DeviceRgbSpace,
+        "DeviceCMYK" => DeviceCmykSpace,
+        "Pattern" => PatternSpace,
+        _ => null
+    };
+
+    private ColorSpaceInfo DescribeColorSpace(CosObject space, int depth)
+    {
+        if (space is CosName named)
+        {
+            return DescribeDeviceSpace(named) ?? UnknownSpace;
+        }
+
+        if (depth > 4 || space is not CosArray { Count: > 0 } array || array.GetAsName(0) is not { } family)
+        {
+            return UnknownSpace;
+        }
+
+        if (_colorSpaceCache.TryGetValue(array, out var cached))
+        {
+            return cached;
+        }
+
+        ColorSpaceInfo info;
+        switch (family.Value)
+        {
+            case "Separation":
+                info = new ColorSpaceInfo("Separation", array.GetAsName(1) is { } colorant ? new[] { colorant.Value } : NoColorants, 1);
+                break;
+            case "DeviceN":
+                var names = array.GetAsArray(1)?.OfType<CosName>().Select(n => n.Value).ToArray() ?? NoColorants;
+                info = new ColorSpaceInfo("DeviceN", names, names.Length);
+                break;
+            case "ICCBased":
+                info = new ColorSpaceInfo("ICCBased", NoColorants, array.GetAsStream(1)?.GetAsInt(CosNames.N) ?? 0);
+                break;
+            case "Indexed":
+            case "I":
+                var indexBase = array.Count > 1 ? DescribeColorSpace(array.Get(1), depth + 1) : UnknownSpace;
+                info = new ColorSpaceInfo("Indexed", indexBase.Colorants, 1);
+                break;
+            case "Pattern":
+                var patternBase = array.Count > 1 ? DescribeColorSpace(array.Get(1), depth + 1) : UnknownSpace;
+                info = new ColorSpaceInfo("Pattern", patternBase.Colorants, patternBase.ComponentCount);
+                break;
+            case "CalGray":
+                info = new ColorSpaceInfo("CalGray", NoColorants, 1);
+                break;
+            case "CalRGB":
+                info = new ColorSpaceInfo("CalRGB", NoColorants, 3);
+                break;
+            case "Lab":
+                info = new ColorSpaceInfo("Lab", NoColorants, 3);
+                break;
+            default:
+                info = DescribeDeviceSpace(family) ?? UnknownSpace;
+                break;
+        }
+
+        _colorSpaceCache[array] = info;
+        return info;
+    }
+
+    /// <summary>The color CS/cs selects (PDF 32000-1 8.6.8): tint 1.0 for Separation/DeviceN, CMYK black, else zeros.</summary>
+    private static PdfPaintColor InitialColor(ColorSpaceInfo space)
+    {
+        var values = new float[space.ComponentCount];
+        if (space.Family is "Separation" or "DeviceN")
+        {
+            Array.Fill(values, 1f);
+        }
+        else if (space.Family == "DeviceCMYK")
+        {
+            values[3] = 1f;
+        }
+
+        return new PdfPaintColor(space.Family, space.Colorants, values);
+    }
+
+    /// <summary>SC/SCN/sc/scn: the numeric operands in the current space (a Pattern's trailing name is skipped).</summary>
+    private static PdfPaintColor ColorFromOperands(ColorSpaceInfo space, List<CosObject> operands)
+    {
+        var values = new List<float>(operands.Count);
+        foreach (var operand in operands)
+        {
+            if (operand is CosNumber number)
+            {
+                values.Add(number.FloatValue);
+            }
+        }
+
+        return new PdfPaintColor(space.Family, space.Colorants, values.ToArray());
+    }
+
+    /// <summary>G/g/RG/rg/K/k set the color space as well as the color.</summary>
+    private void SetDeviceColor(bool stroke, ColorSpaceInfo space, List<CosObject> operands, int count)
+    {
+        if (!TryGetFloats(operands, count, out var values))
+        {
+            return;
+        }
+
+        var color = new PdfPaintColor(space.Family, space.Colorants, values);
+        if (stroke)
+        {
+            _state.StrokeSpace = space;
+            _state.StrokeColor = color;
+        }
+        else
+        {
+            _state.FillSpace = space;
+            _state.FillColor = color;
         }
     }
 }

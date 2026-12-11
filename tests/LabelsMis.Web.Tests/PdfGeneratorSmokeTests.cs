@@ -20,7 +20,7 @@ public class PdfGeneratorSmokeTests
     private static readonly Guid UserId = Guid.NewGuid();
     private static readonly DateTime Now = new(2026, 7, 25, 12, 0, 0, DateTimeKind.Utc);
 
-    // 1x1 PNG, exercises the ImageSharp logo-decode path.
+    // 1x1 PNG, exercises the logo-decode path.
     private static readonly byte[] TinyPng = Convert.FromBase64String(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
 

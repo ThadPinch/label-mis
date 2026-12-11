@@ -95,6 +95,19 @@ public sealed class PdfDocument : IDisposable
     /// <summary>Why recovery was needed, when <see cref="UsedRecoveryScan"/> is true.</summary>
     public string? RecoveryReason => _parser.RecoveryReason;
 
+    /// <summary>
+    /// True when the loaded file kept its object table in a cross-reference stream (PDF 1.5+) rather than
+    /// a classic xref table. Describes the source file: <see cref="Save(PdfSaveOptions?)"/> writes a classic
+    /// table unless object streams are asked for.
+    /// </summary>
+    public bool UsesCrossReferenceStream => _parser.UsesCrossReferenceStream;
+
+    /// <summary>
+    /// True when a cross-reference stream of the loaded file leaves out objects it should list (fewer
+    /// entries than it declares, or no entry for itself).
+    /// </summary>
+    public bool HasIncompleteCrossReferenceStream => _parser.HasIncompleteCrossReferenceStream;
+
     public CosDictionary Catalog =>
         _parser.GetCatalog() ?? throw new PdfParseException("Document catalog is missing.");
 

@@ -40,6 +40,7 @@ public sealed class PdfFileParser : ICosResolver
     private readonly Dictionary<int, CosObject> _cache = new();
     private readonly HashSet<int> _loading = new();
     private readonly HashSet<int> _loadedObjectStreams = new();
+    private readonly List<int> _xrefStreamObjectNumbers = new();
     private readonly CosDictionary _trailer = new();
     private Dictionary<int, long>? _scanTable;
     private string _version = "1.4";
@@ -59,6 +60,16 @@ public sealed class PdfFileParser : ICosResolver
 
     /// <summary>The reason the xref chain was abandoned, when <see cref="UsedRecoveryScan"/> is true.</summary>
     public string? RecoveryReason { get; private set; }
+
+    /// <summary>True when any cross-reference section of the file is a cross-reference stream (PDF 1.5+).</summary>
+    public bool UsesCrossReferenceStream { get; private set; }
+
+    /// <summary>
+    /// True when a cross-reference stream leaves out objects it should list: it holds fewer entries than
+    /// its /Index or /Size declares, or it has no entry for itself. The entries that are present are
+    /// still used, so the file loads; strict readers report such a table as damaged.
+    /// </summary>
+    public bool HasIncompleteCrossReferenceStream { get; private set; }
 
     public bool IsEncrypted => _trailer.ContainsKey(CosNames.Encrypt);
 
@@ -100,6 +111,15 @@ public sealed class PdfFileParser : ICosResolver
         catch (Exception ex)
         {
             RecoveryReason = ex.Message;
+        }
+
+        // A cross-reference stream is an indirect object, so the table has to list it too.
+        foreach (var streamObjectNumber in _xrefStreamObjectNumbers)
+        {
+            if (!_xref.ContainsKey(streamObjectNumber))
+            {
+                HasIncompleteCrossReferenceStream = true;
+            }
         }
 
         if (GetCatalog() == null)
@@ -354,7 +374,7 @@ public sealed class PdfFileParser : ICosResolver
     {
         try
         {
-            var (_, _, obj) = ParseIndirectObjectAt(offset);
+            var (streamObjectNumber, _, obj) = ParseIndirectObjectAt(offset);
             if (obj is not CosStream stream)
             {
                 return null;
@@ -375,6 +395,9 @@ public sealed class PdfFileParser : ICosResolver
             {
                 return stream;
             }
+
+            UsesCrossReferenceStream = true;
+            _xrefStreamObjectNumbers.Add(streamObjectNumber);
 
             var size = stream.GetAsInt(CosNames.Size) ?? 0;
             var ranges = new List<(int Start, int Count)>();
@@ -403,6 +426,7 @@ public sealed class PdfFileParser : ICosResolver
                 {
                     if (position + entryLength > data.Length)
                     {
+                        HasIncompleteCrossReferenceStream = true;
                         return stream;
                     }
 
