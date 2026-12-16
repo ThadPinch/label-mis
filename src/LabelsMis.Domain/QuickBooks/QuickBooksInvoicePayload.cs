@@ -14,6 +14,8 @@ public sealed record QuickBooksAddressSource(
 /// <summary>One invoice line as the preview has it. <paramref name="Quantity"/> is the quantity the
 /// QuickBooks line shows (the ordered quantity); <paramref name="Amount"/> is what LabelShop bills for
 /// the line, which is what QuickBooks gets whatever the quantity and rate say.</summary>
+/// <param name="NonTaxable">LabelShop charges no tax on the line whoever the customer is (a design
+/// charge): QuickBooks gets NON for it even when its item is taxable.</param>
 public sealed record QuickBooksLineSource(
     int LineNumber,
     string Item,
@@ -23,7 +25,8 @@ public sealed record QuickBooksLineSource(
     string Description,
     decimal Quantity,
     decimal Rate,
-    decimal Amount);
+    decimal Amount,
+    bool NonTaxable = false);
 
 /// <summary>Everything the payload is built from: the invoice preview plus the facts the preview
 /// doesn't carry (the customer's LabelShop terms, the per-invoice send options).</summary>
@@ -141,8 +144,9 @@ public sealed record QuickBooksPayloadResult(QuickBooksInvoicePayload? Payload, 
 /// <item>Every line's Amount is what LabelShop bills. Quantity and rate go with it only when
 /// quantity × rate, rounded half up to the cent, equals that amount; otherwise quantity and amount
 /// without a rate (QuickBooks refuses a mismatch with 6070 and never recalculates).</item>
-/// <item>Shipping is its own line with the mapped Shipping item and the job's class. Tax is never
-/// sent: each line says TAX or NON from its QuickBooks item, and QuickBooks works the tax out.</item>
+/// <item>Shipping is its own line with the mapped Shipping item and the Shipping class. Tax is never
+/// sent: each line says TAX or NON from its QuickBooks item — except a design line, which is NON
+/// whatever its item says (LabelShop does not tax design) — and QuickBooks works the tax out.</item>
 /// <item>BillEmail always (the invoice's one-off address wins); EmailStatus NeedToSend for "send
 /// later", NotSet otherwise and whenever the invoice is held.</item>
 /// <item>The PO number as a custom field when the PO field's id is known.</item>
@@ -227,7 +231,7 @@ public static class QuickBooksInvoicePayloadBuilder
                 detail["UnitPrice"] = Number(line.Rate);
             }
 
-            detail["TaxCodeRef"] = Ref(item?.Taxable == true ? "TAX" : "NON");
+            detail["TaxCodeRef"] = Ref(!line.NonTaxable && item?.Taxable == true ? "TAX" : "NON");
             lines.Add(new JsonObject
             {
                 ["DetailType"] = "SalesItemLineDetail",

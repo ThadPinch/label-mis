@@ -361,9 +361,7 @@ public class InvoiceService(
         var invoiceId = Guid.NewGuid();
         var lines = BuildLinesFromOrder(invoiceId, order, userId, now);
         var subtotal = lines.Sum(l => l.LineTotal);
-        var taxAmount = order.Customer.TaxExempt
-            ? 0m
-            : Math.Round(subtotal * await GetTaxRateAsync(cancellationToken), 4, MidpointRounding.AwayFromZero);
+        var taxAmount = await AssignTaxCodesAsync(lines, order.Customer.TaxExempt, userId, now, cancellationToken);
         var shippingAmount = (await ResolveShippingAsync(
             order.Id, null, order.ShippingCost, order.ShippingCost, cancellationToken)).Amount;
 
@@ -452,11 +450,6 @@ public class InvoiceService(
         var shippingAmount = (await ResolveShippingAsync(
             order.Id, invoice.ShippingOverride, order.ShippingCost, invoice.ShippingAmount, cancellationToken)).Amount;
 
-        var subtotal = lines.Sum(l => l.LineTotal);
-        var taxAmount = order.Customer.TaxExempt
-            ? 0m
-            : Math.Round(subtotal * await GetTaxRateAsync(cancellationToken), 4, MidpointRounding.AwayFromZero);
-
         // Per-line QuickBooks overrides (E9) survive the rebuild: product lines by their order
         // line, charge lines by description.
         var overrides = invoice.Lines
@@ -470,6 +463,9 @@ public class InvoiceService(
                 line.SetQbOverrides(o.QbItemOverride, o.QbClassOverride, userId, now);
             }
         }
+
+        // Tax codes after the overrides: a line whose item was set to Design by hand is design.
+        var taxAmount = await AssignTaxCodesAsync(lines, order.Customer.TaxExempt, userId, now, cancellationToken);
 
         db.InvoiceLines.RemoveRange(invoice.Lines);
         invoice.ReplaceLines(lines, taxAmount, shippingAmount, userId, now);
@@ -498,7 +494,7 @@ public class InvoiceService(
                 orderLine.Description ?? orderLine.Product.Description,
                 orderLine.Quantity,
                 orderLine.UnitPrice,
-                order.Customer.TaxExempt ? "NON" : "TAX",
+                InvoiceTaxRules.ProductTaxCode(order.Customer.TaxExempt),
                 userId,
                 now));
         }
@@ -529,7 +525,7 @@ public class InvoiceService(
                 shipmentLine.SalesOrderLine.Description ?? shipmentLine.SalesOrderLine.Product.Description,
                 shipmentLine.QuantityShipped,
                 shipmentLine.SalesOrderLine.UnitPrice,
-                order.Customer.TaxExempt ? "NON" : "TAX",
+                InvoiceTaxRules.ProductTaxCode(order.Customer.TaxExempt),
                 userId,
                 now));
         }
@@ -538,7 +534,8 @@ public class InvoiceService(
         return lines;
     }
 
-    /// <summary>Appends the order's non-label charges (die creation, design time) as invoice lines.</summary>
+    /// <summary>Appends the order's non-label charges (die creation, design time) as invoice lines.
+    /// Their tax code is settled by <see cref="AssignTaxCodesAsync"/> once the lines are complete.</summary>
     private static void AppendChargeLines(
         List<InvoiceLine> lines,
         Guid invoiceId,
@@ -558,11 +555,76 @@ public class InvoiceService(
                 charge.Description,
                 charge.Quantity,
                 charge.UnitPrice,
-                order.Customer.TaxExempt ? "NON" : "TAX",
+                InvoiceTaxRules.ProductTaxCode(order.Customer.TaxExempt),
                 userId,
                 now));
         }
     }
+
+    /// <summary>
+    /// Settles every line's tax code (<see cref="InvoiceTaxRules"/>) and returns the invoice's tax:
+    /// product lines follow the customer; a charge line is non-taxable when it is a design charge
+    /// (by the Setup → QuickBooks design keywords, or an item override to the Design item), else
+    /// it follows the customer. The tax is the rate on the taxable lines only.
+    /// </summary>
+    private async Task<decimal> AssignTaxCodesAsync(
+        IReadOnlyList<InvoiceLine> lines,
+        bool customerTaxExempt,
+        Guid userId,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var mapping = await LoadQuickBooksMappingAsync(cancellationToken);
+        foreach (var line in lines)
+        {
+            var type = line.SalesOrderLineId is null
+                ? QuickBooksMappingRules.ChargeLineType(line.Description, mapping, line.QbItemOverride)
+                : mapping.TypeOfItem(line.QbItemOverride) ?? QbLineType.Sales;
+            line.SetTaxCode(InvoiceTaxRules.TaxCodeFor(customerTaxExempt, type), userId, now);
+        }
+
+        return InvoiceTaxRules.TaxAmount(lines.Select(l => (l.LineTotal, l.TaxCode)), await GetTaxRateAsync(cancellationToken));
+    }
+
+    /// <summary>
+    /// Re-derives the tax codes and the tax of a draft, unexported invoice from its lines as they
+    /// are (after a QuickBooks item override changed what kind of line one is). Sent, paid and
+    /// exported invoices are never rewritten.
+    /// </summary>
+    public async Task<InvoiceSyncResult> RecomputeTaxAsync(Guid invoiceId, CancellationToken cancellationToken = default)
+    {
+        var invoice = await db.Invoices
+            .Include(i => i.Lines)
+            .Include(i => i.Customer)
+            .SingleOrDefaultAsync(i => i.Id == invoiceId, cancellationToken);
+        if (invoice is null)
+        {
+            return new InvoiceSyncResult(InvoiceSyncOutcome.NoInvoice);
+        }
+
+        if (invoice.QbExportedAt is not null)
+        {
+            return new InvoiceSyncResult(InvoiceSyncOutcome.SkippedExported, invoice.InvoiceNumber);
+        }
+
+        if (invoice.Status is not InvoiceStatus.Draft)
+        {
+            return new InvoiceSyncResult(InvoiceSyncOutcome.SkippedSent, invoice.InvoiceNumber);
+        }
+
+        var userId = RequireUserId();
+        var now = DateTime.UtcNow;
+        var taxAmount = await AssignTaxCodesAsync(invoice.Lines.ToList(), invoice.Customer.TaxExempt, userId, now, cancellationToken);
+        invoice.ApplyTax(taxAmount, userId, now);
+        await db.SaveChangesAsync(cancellationToken);
+        return new InvoiceSyncResult(InvoiceSyncOutcome.Updated, invoice.InvoiceNumber);
+    }
+
+    /// <summary>The Setup → QuickBooks mapping (its design keywords and item names say which charge
+    /// lines are design), or the defaults until it is first saved.</summary>
+    private async Task<QuickBooksMapping> LoadQuickBooksMappingAsync(CancellationToken cancellationToken) =>
+        (await db.QuickBooksSettings.AsNoTracking().SingleOrDefaultAsync(cancellationToken))?.ToMapping()
+        ?? QuickBooksMapping.Default;
 
     public async Task<Invoice> CreateFromShipmentAsync(Guid shipmentId, CancellationToken cancellationToken = default)
     {
@@ -597,9 +659,7 @@ public class InvoiceService(
         var invoiceId = Guid.NewGuid();
         var lines = BuildLinesFromShipment(invoiceId, shipment, shipment.SalesOrder, userId, now);
         var subtotal = lines.Sum(l => l.LineTotal);
-        var taxAmount = shipment.SalesOrder.Customer.TaxExempt
-            ? 0m
-            : Math.Round(subtotal * await GetTaxRateAsync(cancellationToken), 4, MidpointRounding.AwayFromZero);
+        var taxAmount = await AssignTaxCodesAsync(lines, shipment.SalesOrder.Customer.TaxExempt, userId, now, cancellationToken);
         var shippingAmount = (await ResolveShippingAsync(
             shipment.SalesOrderId,
             null,

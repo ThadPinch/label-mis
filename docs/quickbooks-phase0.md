@@ -319,7 +319,14 @@ Waiting after Phase 0 deployed. Two causes:
   rate, Phase 1 sends `Amount` (or adds a rounding line) so the totals match. The preview should
   show both the amount and the rate.
 - Tax is not sent. Phase 1 sends `ShipAddr` and `BillAddr`, and QBO applies the customer's
-  taxability and resale setup. `TaxSetupComplete` is the human gate for that.
+  taxability and resale setup. `TaxSetupComplete` is the human gate for that. Each line carries
+  `TaxCodeRef` TAX or NON from its QuickBooks item — except a **design** line, which is NON whatever
+  its item says (Hey Lucky, 2026-12-16: design is not taxable). LabelShop's own tax follows the same
+  rule (`InvoiceTaxRules`): a charge line is design when a Setup → QuickBooks design keyword matches
+  its description or its item override is the Design item (`QuickBooksMappingRules.ChargeLineType`);
+  its `InvoiceLine.TaxCode` is NON and `Invoice.TaxAmount` is the rate on the TAX lines only. Changing
+  a line's item on the preview re-derives a draft's tax (`InvoiceService.RecomputeTaxAsync`); sent and
+  exported invoices are left as they are.
 - The Phase 0 states map onto Phase 1's `ExportStatus`:
 
   | Phase 0 | Phase 1 `ExportStatus` |

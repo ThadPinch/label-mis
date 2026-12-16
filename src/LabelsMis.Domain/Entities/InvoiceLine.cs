@@ -17,7 +17,29 @@ public class InvoiceLine : EntityBase
     public int Quantity { get; private set; }
     public decimal UnitPrice { get; private set; }
     public decimal LineTotal { get; private set; }
+
+    /// <summary>TAX or NON (<see cref="Invoicing.InvoiceTaxRules"/>): whether LabelShop charges
+    /// sales tax on this line. Set when the invoice is built and whenever a QuickBooks item
+    /// override changes what kind of line it is.</summary>
     public string? TaxCode { get; private set; }
+
+    public bool IsTaxable => Invoicing.InvoiceTaxRules.IsTaxable(TaxCode);
+
+    public void SetTaxCode(string taxCode, Guid modifiedById, DateTime modifiedAt)
+    {
+        if (taxCode is not (Invoicing.InvoiceTaxRules.Taxable or Invoicing.InvoiceTaxRules.NonTaxable))
+        {
+            throw new ArgumentException("A line's tax code is TAX or NON.", nameof(taxCode));
+        }
+
+        if (TaxCode == taxCode)
+        {
+            return;
+        }
+
+        TaxCode = taxCode;
+        SetModified(modifiedById, modifiedAt);
+    }
 
     /// <summary>QuickBooks item chosen by hand on the preview; null = the Setup → QuickBooks mapping.</summary>
     public string? QbItemOverride { get; private set; }

@@ -215,6 +215,10 @@
                 <td>
                     @line.Description
                     <button type="button" class="btn btn-link btn-sm p-0 align-baseline qb-copy" data-copy="@line.Description" title="Copy">copy</button>
+                    @if (line.NonTaxable)
+                    {
+                        <div class="text-muted qb-non-taxable" title="LabelShop charges no tax on design; QuickBooks gets tax code NON for this line whatever its item says">non-taxable (NON)</div>
+                    }
                 </td>
                 <td class="text-end">@line.Quantity.ToString("N0")</td>
                 <td class="text-end">

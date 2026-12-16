@@ -427,6 +427,112 @@ public class InvoiceSyncIntegrationTests : IAsyncLifetime
         await act.Should().ThrowAsync<InvalidOperationException>();
     }
 
+    // Hey Lucky (2026-12-16): design is not taxable.
+
+    [Fact]
+    public async Task DesignCharge_IsNotTaxed_WhileTheLabelsAre()
+    {
+        var order = await SeedOrderAsync(quantity: 1000, unitPrice: 0.50m, chargeAmount: 75m, chargeDescription: "Artwork / design time (1 hr)");
+
+        var invoice = await _invoiceService.CreateFromSalesOrderAsync(order.Id);
+
+        var lines = await _db.InvoiceLines.AsNoTracking().Where(l => l.InvoiceId == invoice.Id).OrderBy(l => l.LineNumber).ToListAsync();
+        lines.Select(l => (l.Description, l.TaxCode)).Should().Equal(
+            ("Sync test labels", "TAX"),
+            ("Artwork / design time (1 hr)", "NON"));
+        invoice.Subtotal.Should().Be(575m, "the design charge is still billed");
+        invoice.TaxAmount.Should().Be(Math.Round(500m * 0.0825m, 4, MidpointRounding.AwayFromZero), "tax on the labels only");
+        invoice.Total.Should().Be(575m + invoice.TaxAmount + invoice.ShippingAmount);
+
+        var detail = (await _invoiceService.GetDetailAsync(invoice.Id))!;
+        detail.Invoice.Lines.Single(l => l.SalesOrderLineId == null).IsTaxable.Should().BeFalse();
+        detail.Invoice.Lines.Single(l => l.SalesOrderLineId != null).IsTaxable.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task DieCreationCharge_StaysTaxable()
+    {
+        var order = await SeedOrderAsync(quantity: 1000, unitPrice: 0.50m, chargeAmount: 75m, chargeDescription: "Die creation");
+
+        var invoice = await _invoiceService.CreateFromSalesOrderAsync(order.Id);
+
+        invoice.TaxAmount.Should().Be(Math.Round(575m * 0.0825m, 4, MidpointRounding.AwayFromZero));
+        (await _db.InvoiceLines.AsNoTracking().Where(l => l.InvoiceId == invoice.Id).ToListAsync())
+            .Should().OnlyContain(l => l.TaxCode == "TAX");
+    }
+
+    [Fact]
+    public async Task TaxExemptCustomer_StillPaysNoTaxOnAnything()
+    {
+        var order = await SeedOrderAsync(quantity: 1000, unitPrice: 0.50m, chargeAmount: 75m, chargeDescription: "Artwork", taxExempt: true);
+
+        var invoice = await _invoiceService.CreateFromSalesOrderAsync(order.Id);
+
+        invoice.TaxAmount.Should().Be(0m);
+        (await _db.InvoiceLines.AsNoTracking().Where(l => l.InvoiceId == invoice.Id).ToListAsync())
+            .Should().OnlyContain(l => l.TaxCode == "NON");
+    }
+
+    [Fact]
+    public async Task DesignCharge_PriceEditRebuild_KeepsItNonTaxable()
+    {
+        var order = await SeedOrderAsync(quantity: 1000, unitPrice: 0.50m, chargeAmount: 75m, chargeDescription: "Proof revisions");
+        var invoice = await _invoiceService.CreateFromSalesOrderAsync(order.Id);
+
+        var line = await _db.SalesOrderLines.SingleAsync(l => l.SalesOrderId == order.Id);
+        line.Update(1000, 0.60m, null, TestUserId, DateTime.UtcNow);
+        await _db.SaveChangesAsync();
+        await _invoiceService.SyncDraftFromSalesOrderAsync(order.Id);
+
+        var reloaded = await _db.Invoices.AsNoTracking().SingleAsync(i => i.Id == invoice.Id);
+        reloaded.Subtotal.Should().Be(675m);
+        reloaded.TaxAmount.Should().Be(Math.Round(600m * 0.0825m, 4, MidpointRounding.AwayFromZero));
+        (await _db.InvoiceLines.AsNoTracking().SingleAsync(l => l.InvoiceId == invoice.Id && l.SalesOrderLineId == null))
+            .TaxCode.Should().Be("NON");
+    }
+
+    [Fact]
+    public async Task ItemOverrideToDesign_MakesTheLineNonTaxable_AndBack()
+    {
+        var order = await SeedOrderAsync(quantity: 1000, unitPrice: 0.50m, chargeAmount: 75m, chargeDescription: "Logo cleanup");
+        var invoice = await _invoiceService.CreateFromSalesOrderAsync(order.Id);
+        invoice.TaxAmount.Should().Be(Math.Round(575m * 0.0825m, 4, MidpointRounding.AwayFromZero), "no design keyword matches \"Logo cleanup\"");
+        var mapping = new LabelsMis.Web.Services.QuickBooks.QuickBooksMappingService(_db, new StubCurrentUserService(TestUserId));
+        var previews = new LabelsMis.Web.Services.QuickBooks.QuickBooksInvoiceService(_db, _invoiceService, mapping, new StubCurrentUserService(TestUserId));
+        var charge = await _db.InvoiceLines.AsNoTracking().SingleAsync(l => l.InvoiceId == invoice.Id && l.SalesOrderLineId == null);
+
+        // Sabrina sets the line's QuickBooks item to Design on the preview: it is design, so no tax.
+        var saved = await previews.SetLineOverridesAsync(invoice.Id, charge.Id, "Design", null);
+        saved.Mapping.LineType.Should().Be(LabelsMis.Domain.Invoicing.QbLineType.Design);
+        _db.ChangeTracker.Clear();
+        var after = await _db.Invoices.AsNoTracking().SingleAsync(i => i.Id == invoice.Id);
+        after.TaxAmount.Should().Be(Math.Round(500m * 0.0825m, 4, MidpointRounding.AwayFromZero));
+        after.Total.Should().Be(575m + after.TaxAmount + after.ShippingAmount);
+        (await _db.InvoiceLines.AsNoTracking().SingleAsync(l => l.Id == charge.Id)).TaxCode.Should().Be("NON");
+        var preview = (await previews.GetPreviewAsync(invoice.Id))!;
+        preview.Lines.Single(l => l.InvoiceLineId == charge.Id).NonTaxable.Should().BeTrue();
+        preview.Lines.Single(l => l.InvoiceLineId != charge.Id).NonTaxable.Should().BeFalse();
+
+        // Back to the mapping: taxable again.
+        await previews.SetLineOverridesAsync(invoice.Id, charge.Id, null, null);
+        _db.ChangeTracker.Clear();
+        (await _db.Invoices.AsNoTracking().SingleAsync(i => i.Id == invoice.Id)).TaxAmount
+            .Should().Be(Math.Round(575m * 0.0825m, 4, MidpointRounding.AwayFromZero));
+        (await _db.InvoiceLines.AsNoTracking().SingleAsync(l => l.Id == charge.Id)).TaxCode.Should().Be("TAX");
+    }
+
+    [Fact]
+    public async Task RecomputeTax_NeverRewritesASentOrExportedInvoice()
+    {
+        var order = await SeedOrderAsync(quantity: 100, unitPrice: 1m, chargeAmount: 75m, chargeDescription: "Artwork");
+        var invoice = await _invoiceService.CreateFromSalesOrderAsync(order.Id);
+        var sent = await _db.Invoices.SingleAsync(i => i.Id == invoice.Id);
+        sent.MarkSent(null, TestUserId, DateTime.UtcNow);
+        await _db.SaveChangesAsync();
+
+        (await _invoiceService.RecomputeTaxAsync(invoice.Id)).Outcome.Should().Be(InvoiceSyncOutcome.SkippedSent);
+    }
+
     [Fact]
     public async Task MarkOneExported_RecordsWhoAndWhen_WaitingNeedsExportAnyway()
     {
@@ -495,7 +601,9 @@ public class InvoiceSyncIntegrationTests : IAsyncLifetime
         bool withSpec = false,
         Guid? shippingMethodId = null,
         decimal shippingCost = 0m,
-        bool customerSetUp = true)
+        bool customerSetUp = true,
+        string chargeDescription = "Die creation",
+        bool taxExempt = false)
     {
         var now = DateTime.UtcNow;
         var suffix = Guid.NewGuid().ToString("N")[..8].ToUpperInvariant();
@@ -505,7 +613,7 @@ public class InvoiceSyncIntegrationTests : IAsyncLifetime
 
         _db.Suppliers.Add(Supplier.Create(supplierId, $"Sync Sup {suffix}", $"SS{suffix}"[..10], "Net 30", 7, null, TestUserId, now));
         var customer = Customer.Create(customerId, $"Sync Customer {suffix}", $"SC{suffix}"[..10],
-            PaymentTerms.Net30, false, 0.45m, CustomerStatus.Active, null, null, TestUserId, now);
+            PaymentTerms.Net30, taxExempt, 0.45m, CustomerStatus.Active, null, null, TestUserId, now);
         _db.Customers.Add(customer);
         if (customerSetUp)
         {
@@ -544,7 +652,7 @@ public class InvoiceSyncIntegrationTests : IAsyncLifetime
         if (chargeAmount is { } amount)
         {
             var charge = SalesOrderCharge.Create(
-                Guid.NewGuid(), order.Id, 1, "Die creation", null, 1, amount, TestUserId, now);
+                Guid.NewGuid(), order.Id, 1, chargeDescription, null, 1, amount, TestUserId, now);
             order.ReplaceCharges([charge]);
             _db.SalesOrderCharges.Add(charge);
         }

@@ -52,6 +52,44 @@ public class QuickBooksMappingRulesTests
     }
 
     [Fact]
+    public void ItemOverride_ToOneOfTheMappingsItems_MakesTheLineThatKind()
+    {
+        // A die charge whose QuickBooks item Sabrina set to Design is a design line (so it is not taxed).
+        var mapped = QuickBooksMappingRules.MapChargeLine("Die creation", "Roll Label", Map, itemOverride: "Design");
+        mapped.LineType.Should().Be(QbLineType.Design);
+        mapped.Item.Should().Be("Design");
+        mapped.ItemSource.Should().Be("Override");
+
+        QuickBooksMappingRules.MapChargeLine("Artwork", "Roll Label", Map, itemOverride: "Sales").LineType.Should().Be(QbLineType.Sales);
+        QuickBooksMappingRules.MapChargeLine("Artwork", "Roll Label", Map, itemOverride: "Consulting").LineType
+            .Should().Be(QbLineType.Design, "an item the mapping doesn't know leaves the keyword type alone");
+        QuickBooksMappingRules.MapProductLine(new QbProductFacts("S", StockType.Substrate, false), Map, " design ").LineType
+            .Should().Be(QbLineType.Design, "item names compare trimmed and without case");
+    }
+
+    [Fact]
+    public void ChargeLineType_IsTheKeywordType_UnlessAnItemOverrideSays()
+    {
+        QuickBooksMappingRules.ChargeLineType("Artwork / design time", Map).Should().Be(QbLineType.Design);
+        QuickBooksMappingRules.ChargeLineType("Die creation", Map).Should().Be(QbLineType.DieCreation);
+        QuickBooksMappingRules.ChargeLineType("Die creation", Map, "Design").Should().Be(QbLineType.Design);
+        QuickBooksMappingRules.ChargeLineType("Artwork", Map, "Die Creation").Should().Be(QbLineType.DieCreation);
+        QuickBooksMappingRules.ChargeLineType("Pallet handling", Map).Should().Be(QbLineType.Sales);
+    }
+
+    [Fact]
+    public void TypeOfItem_NamesTheMappingsItems_AndNothingElse()
+    {
+        Map.TypeOfItem("Design").Should().Be(QbLineType.Design);
+        Map.TypeOfItem("Die Creation").Should().Be(QbLineType.DieCreation);
+        Map.TypeOfItem("shipping").Should().Be(QbLineType.Shipping);
+        Map.TypeOfItem("Sales").Should().Be(QbLineType.Sales);
+        Map.TypeOfItem("Something else").Should().BeNull();
+        Map.TypeOfItem(" ").Should().BeNull();
+        Map.TypeOfItem(null).Should().BeNull();
+    }
+
+    [Fact]
     public void JobClass_IsTheFirstProductLines_ElseRollLabel()
     {
         QuickBooksMappingRules.JobClass([

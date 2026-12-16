@@ -130,10 +130,12 @@ public class InvoicePdfGenerator(
         table.AddHeaderCell(HeaderCell("Unit price", TextHorizontalAlignment.Right));
         table.AddHeaderCell(HeaderCell("Total", TextHorizontalAlignment.Right));
 
+        // A customer who is taxed sees which lines are not (design); a tax-exempt invoice says nothing.
+        var taxesSomething = invoice.Lines.Any(l => l.IsTaxable);
         foreach (var line in invoice.Lines.OrderBy(l => l.LineNumber))
         {
             table.AddCell(BodyCell(line.LineNumber.ToString()));
-            table.AddCell(BodyCell(line.Description));
+            table.AddCell(BodyCell(taxesSomething && !line.IsTaxable ? $"{line.Description} (non-taxable)" : line.Description));
             table.AddCell(BodyCell(line.Quantity.ToString("N0"), TextHorizontalAlignment.Right));
             table.AddCell(BodyCell(line.UnitPrice.ToString("C4"), TextHorizontalAlignment.Right));
             table.AddCell(BodyCell(line.LineTotal.ToString("C2"), TextHorizontalAlignment.Right, StandardFont.HelveticaBold));

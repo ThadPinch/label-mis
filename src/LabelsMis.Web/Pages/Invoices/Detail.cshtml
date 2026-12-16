@@ -57,10 +57,20 @@
             <table class="table table-sm table-striped small mb-0">
                 <thead><tr><th>Line</th><th>Description</th><th class="text-end">Qty</th><th class="text-end">Unit</th><th class="text-end">Total</th></tr></thead>
                 <tbody>
+                @{
+                    var taxesSomething = invoice.Lines.Any(l => l.IsTaxable);
+                }
                 @foreach (var line in invoice.Lines.OrderBy(l => l.LineNumber))
                 {
                     <tr>
-                        <td>@line.LineNumber</td><td>@line.Description</td>
+                        <td>@line.LineNumber</td>
+                        <td>
+                            @line.Description
+                            @if (taxesSomething && !line.IsTaxable)
+                            {
+                                <span class="badge text-bg-light border ms-1" title="No sales tax on this line" data-non-taxable>non-taxable</span>
+                            }
+                        </td>
                         <td class="text-end">@line.Quantity.ToString("N0")</td>
                         <td class="text-end">@line.UnitPrice.ToString("C4")</td>
                         <td class="text-end">@line.LineTotal.ToString("C2")</td>

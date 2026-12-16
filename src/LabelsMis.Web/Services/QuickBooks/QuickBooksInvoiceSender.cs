@@ -156,7 +156,8 @@ public class QuickBooksInvoiceSender(
                     l.Description,
                     l.Quantity,
                     l.Rate,
-                    l.LabelShopAmount))
+                    l.LabelShopAmount,
+                    l.NonTaxable))
                 .ToList(),
             preview.Shipping.Item,
             preview.Shipping.Class,

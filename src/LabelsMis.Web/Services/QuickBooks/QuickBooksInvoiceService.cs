@@ -33,7 +33,10 @@ public record QbPreviewLine(
     int Quantity,
     decimal Rate,
     decimal Amount,
-    decimal LabelShopAmount)
+    decimal LabelShopAmount,
+    /// <summary>LabelShop charges no tax on this line whoever the customer is (a design charge), and
+    /// QuickBooks is told NON for it whatever its item says (<see cref="LabelsMis.Domain.Invoicing.InvoiceTaxRules"/>).</summary>
+    bool NonTaxable = false)
 {
     /// <summary>Quantity × rate is the amount, so QuickBooks gets the rate too; otherwise it gets the
     /// quantity and the amount with no rate (same rule as the payload).</summary>
@@ -132,6 +135,10 @@ public class QuickBooksInvoiceService(
         line.SetQbOverrides(item, qbClass, userId, DateTime.UtcNow);
         await db.SaveChangesAsync(cancellationToken);
 
+        // An item set to Design by hand makes the line a design charge, which LabelShop does not
+        // tax (and the other way round): a draft invoice's tax follows.
+        await invoiceService.RecomputeTaxAsync(invoiceId, cancellationToken);
+
         var mapped = await mappingService.MapInvoiceAsync(invoiceId, cancellationToken);
         return mapped!.Lines.Single(l => l.InvoiceLineId == invoiceLineId);
     }
@@ -198,7 +205,8 @@ public class QuickBooksInvoiceService(
                 quantity,
                 line.UnitPrice,
                 amount,
-                line.LineTotal));
+                line.LineTotal,
+                InvoiceTaxRules.IsNonTaxableType(mapping.Mapping.LineType)));
         }
 
         var linesTotal = lines.Sum(l => l.Amount);

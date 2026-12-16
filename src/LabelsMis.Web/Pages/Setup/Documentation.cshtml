@@ -754,6 +754,7 @@
                     <li>Until then a draft shows the day it was made. Due date is calculated from the customer's payment <strong>terms</strong>; tax is applied at the configured rate unless the customer is <strong>tax exempt</strong>.</li>
                     <li>Record <strong>payments</strong> and <strong>void</strong> invoices from the invoice detail page.</li>
                     <li>The <strong>sales tax rate</strong> applied to new invoices is set in <a asp-page="/Settings/General">General settings</a>; tax-exempt customers are never taxed.</li>
+                    <li><strong>Design is not taxable.</strong> A charge line that is design (a design keyword from Setup → QuickBooks matches its description — <em>design, art, artwork, proof</em> to start — or its QuickBooks item was set to the Design item on the invoice's QuickBooks preview) is billed but not taxed, even for a taxable customer; the invoice and its PDF mark the line <em>non-taxable</em>, and QuickBooks gets tax code NON for it. Labels, die creation, rush and other charges are taxed as before. Invoices already sent or in QuickBooks keep their tax; a draft picks the rule up when it is next rebuilt (an order edit) or when a line's QuickBooks item is changed.</li>
                     <li>Access to all invoice pages requires the <strong>Accounting</strong> role.</li>
                 </ul>
             </section>

@@ -170,6 +170,23 @@ public class Invoice : EntityBase
         SetModified(modifiedById, modifiedAt);
     }
 
+    /// <summary>Replaces the tax on a draft, unexported invoice (after its lines' tax codes were
+    /// re-derived), moving the total and balance due by the difference.</summary>
+    public void ApplyTax(decimal taxAmount, Guid modifiedById, DateTime modifiedAt)
+    {
+        EnsureEditable();
+        var delta = taxAmount - TaxAmount;
+        if (delta == 0m)
+        {
+            return;
+        }
+
+        TaxAmount = taxAmount;
+        Total += delta;
+        BalanceDue += delta;
+        SetModified(modifiedById, modifiedAt);
+    }
+
     public void MarkSent(string? pdfFilePath, Guid modifiedById, DateTime modifiedAt)
     {
         EnsureDraft();

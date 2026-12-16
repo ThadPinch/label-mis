@@ -62,6 +62,28 @@ public sealed record QuickBooksMapping(
         _ => SalesItem
     };
 
+    /// <summary>The line type a QuickBooks item name stands for in this mapping (the Design item →
+    /// Design, …), or null when the name is none of the mapping's items. How a per-line item
+    /// override says what kind of line it is.</summary>
+    public QbLineType? TypeOfItem(string? item)
+    {
+        var name = item?.Trim();
+        if (string.IsNullOrEmpty(name))
+        {
+            return null;
+        }
+
+        foreach (var type in new[] { QbLineType.Design, QbLineType.Rush, QbLineType.DieCreation, QbLineType.Shipping, QbLineType.Sales })
+        {
+            if (string.Equals(ItemFor(type).Trim(), name, StringComparison.OrdinalIgnoreCase))
+            {
+                return type;
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>Every QB item name the mapping knows, for the per-line override dropdown.</summary>
     public IReadOnlyList<string> Items =>
         new[] { SalesItem, ShippingItem, DesignItem, RushItem, DieCreationItem }.Distinct().ToList();
@@ -93,7 +115,9 @@ public sealed record QbLineMapping(
 ///   match in that order: Die Creation, Rush, Design), else Sales; class = the job's class;
 /// - the shipping line → the Shipping item and the mapping's Shipping class (never the job's:
 ///   Hey Lucky books shipping under its own class).
-/// A per-line override (item or class) always wins.
+/// A per-line override (item or class) always wins; an item override that names one of the
+/// mapping's items also makes the line that kind (overriding to the Design item makes it a design
+/// line, which LabelShop does not tax — <see cref="InvoiceTaxRules"/>).
 /// </summary>
 public static class QuickBooksMappingRules
 {
@@ -141,7 +165,7 @@ public static class QuickBooksMappingRules
         QuickBooksMapping mapping,
         string? itemOverride = null,
         string? classOverride = null) =>
-        Apply(QbLineType.Sales, mapping.SalesItem, "Product line", ClassFor(product, mapping), "Substrate", itemOverride, classOverride);
+        Apply(QbLineType.Sales, mapping.SalesItem, "Product line", ClassFor(product, mapping), "Substrate", itemOverride, classOverride, mapping);
 
     public static QbLineMapping MapChargeLine(
         string? description,
@@ -158,8 +182,14 @@ public static class QuickBooksMappingRules
             jobClass,
             "Job's class",
             itemOverride,
-            classOverride);
+            classOverride,
+            mapping);
     }
+
+    /// <summary>What kind of line a charge is for tax: the keyword type, unless its QuickBooks item
+    /// was set by hand to one of the mapping's items, which then says.</summary>
+    public static QbLineType ChargeLineType(string? description, QuickBooksMapping mapping, string? itemOverride = null) =>
+        mapping.TypeOfItem(itemOverride) ?? ChargeType(description, mapping).Type;
 
     /// <summary>The shipping line: the Shipping item and the Shipping class. The job's class is
     /// deliberately not an input, so shipping can't inherit a product class by accident.</summary>
@@ -182,9 +212,10 @@ public static class QuickBooksMappingRules
         string cls,
         string classSource,
         string? itemOverride,
-        string? classOverride) =>
+        string? classOverride,
+        QuickBooksMapping mapping) =>
         new(
-            type,
+            mapping.TypeOfItem(itemOverride) ?? type,
             string.IsNullOrWhiteSpace(itemOverride) ? item : itemOverride.Trim(),
             string.IsNullOrWhiteSpace(classOverride) ? cls : classOverride.Trim(),
             string.IsNullOrWhiteSpace(itemOverride) ? itemSource : "Override",

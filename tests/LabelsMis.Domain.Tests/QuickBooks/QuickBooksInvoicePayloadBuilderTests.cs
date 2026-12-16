@@ -178,6 +178,35 @@ public class QuickBooksInvoicePayloadBuilderTests
     }
 
     [Fact]
+    public void Build_DesignLine_IsNonEvenWhenItsQuickBooksItemIsTaxable()
+    {
+        // Hey Lucky (2026-12-16): design is not taxable. The company's Design item here is marked
+        // taxable, which used to make the line TAX; LabelShop's own verdict wins.
+        var catalog = new QuickBooksCatalogLookup([
+            new(QuickBooksCatalogKind.Item, "11", "Sales", "Sales", Taxable: true),
+            new(QuickBooksCatalogKind.Item, "12", "Shipping", "Shipping", Taxable: false),
+            new(QuickBooksCatalogKind.Item, "13", "Design", "Design", Taxable: true),
+            new(QuickBooksCatalogKind.Class, "21", "Roll Label", "Roll Label"),
+            new(QuickBooksCatalogKind.Class, "23", "Shipping", "Shipping")
+        ]);
+        var lines = new[]
+        {
+            Line(1, 1000, 0.50m, 500m),
+            new QuickBooksLineSource(2, "Design", "Roll Label", false, false, "Artwork / design time", 1, 75m, 75m, NonTaxable: true),
+            new QuickBooksLineSource(3, "Design", "Roll Label", true, false, "Logo cleanup (item set by hand)", 1, 50m, 50m, NonTaxable: true)
+        };
+        var result = QuickBooksInvoicePayloadBuilder.Build(Source(lines, shipping: 0m), catalog, Settings());
+        result.Problems.Should().BeEmpty();
+        var root = JsonDocument.Parse(result.Payload!.Json).RootElement;
+
+        Detail(root, 0).GetProperty("TaxCodeRef").GetProperty("value").GetString().Should().Be("TAX", "labels are goods");
+        Detail(root, 1).GetProperty("TaxCodeRef").GetProperty("value").GetString().Should().Be("NON");
+        Detail(root, 2).GetProperty("TaxCodeRef").GetProperty("value").GetString().Should().Be("NON");
+        Detail(root, 1).GetProperty("ItemRef").GetProperty("value").GetString().Should().Be("13", "the item is still the Design item");
+        result.Payload.Total.Should().Be(625m, "QuickBooks still gets every line; it just adds no tax to the design ones");
+    }
+
+    [Fact]
     public void Build_ItemsAndClassesResolveToIds_AndTaxCodeFollowsTheItem()
     {
         var (_, root) = BuildOk(Source([Line(1, 1000, 0.50m, 500m), Line(2, 1, 75m, 75m, item: "Design", cls: "Buyout")]));
