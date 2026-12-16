@@ -34,8 +34,10 @@ public record QbPreviewLine(
     decimal Rate,
     decimal Amount,
     decimal LabelShopAmount,
-    /// <summary>LabelShop charges no tax on this line whoever the customer is (a design charge), and
-    /// QuickBooks is told NON for it whatever its item says (<see cref="LabelsMis.Domain.Invoicing.InvoiceTaxRules"/>).</summary>
+    /// <summary>LabelShop charged no tax on this line although the customer is taxable (a design
+    /// charge, by the line's stored tax code — what the invoice's tax and PDF used), and QuickBooks is
+    /// told NON for it whatever its item says (<see cref="LabelsMis.Domain.Invoicing.InvoiceTaxRules"/>).
+    /// A tax-exempt customer's lines are false here and carry their item's code, as before.</summary>
     bool NonTaxable = false)
 {
     /// <summary>Quantity × rate is the amount, so QuickBooks gets the rate too; otherwise it gets the
@@ -190,6 +192,24 @@ public class QuickBooksInvoiceService(
                 warnings.Add($"Line {line.LineNumber}: no charge keyword matched \"{line.Description}\" — check the item.");
             }
 
+            // QuickBooks is told NON for a design line from the line's stored tax code — the one this
+            // invoice's tax, total and PDF were computed with — so QuickBooks and the LabelShop invoice
+            // always agree on what was taxed. The live keywords/item say what the line is today; when
+            // the two disagree (a draft built before a keyword changed, an item set by hand on a sent
+            // invoice) the preview says so and how to settle it. A tax-exempt customer's lines carry
+            // their item's code as before; the exemption is the customer's in QuickBooks too.
+            var storedNonTaxable = !invoice.Customer.TaxExempt && !InvoiceTaxRules.IsTaxable(line.TaxCode);
+            var currentNonTaxable = InvoiceTaxRules.IsNonTaxableType(mapping.Mapping.LineType);
+            if (!invoice.Customer.TaxExempt && storedNonTaxable != currentNonTaxable)
+            {
+                var settle = invoice.Status == InvoiceStatus.Draft && invoice.QbExportedAt is null
+                    ? "Edit the order (the draft rebuilds) or change the line's item here to settle its tax."
+                    : "The invoice went out with that tax; void it and generate a new one to change it.";
+                warnings.Add(currentNonTaxable
+                    ? $"Line {line.LineNumber}: \"{line.Description}\" is a design charge by the current keywords/item, but this invoice taxed it, so QuickBooks gets TAX. {settle}"
+                    : $"Line {line.LineNumber}: this invoice did not tax \"{line.Description}\", but by the current keywords/item it is not a design charge, so QuickBooks gets NON. {settle}");
+            }
+
             lines.Add(new QbPreviewLine(
                 line.Id,
                 line.LineNumber,
@@ -206,7 +226,7 @@ public class QuickBooksInvoiceService(
                 line.UnitPrice,
                 amount,
                 line.LineTotal,
-                InvoiceTaxRules.IsNonTaxableType(mapping.Mapping.LineType)));
+                storedNonTaxable));
         }
 
         var linesTotal = lines.Sum(l => l.Amount);

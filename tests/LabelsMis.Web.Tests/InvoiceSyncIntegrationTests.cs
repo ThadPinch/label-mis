@@ -1,6 +1,7 @@
 using FluentAssertions;
 using LabelsMis.Domain.Entities;
 using LabelsMis.Domain.Enums;
+using LabelsMis.Domain.Invoicing;
 using LabelsMis.Domain.ValueObjects;
 using LabelsMis.Infrastructure.Persistence;
 using LabelsMis.Web.Services;
@@ -519,6 +520,85 @@ public class InvoiceSyncIntegrationTests : IAsyncLifetime
         (await _db.Invoices.AsNoTracking().SingleAsync(i => i.Id == invoice.Id)).TaxAmount
             .Should().Be(Math.Round(575m * 0.0825m, 4, MidpointRounding.AwayFromZero));
         (await _db.InvoiceLines.AsNoTracking().SingleAsync(l => l.Id == charge.Id)).TaxCode.Should().Be("TAX");
+    }
+
+    [Fact]
+    public async Task Preview_TellsQuickBooksWhatTheInvoiceTaxed_WhenTheKeywordsChangedAfterTheDraftWasBuilt()
+    {
+        var order = await SeedOrderAsync(quantity: 1000, unitPrice: 0.50m, chargeAmount: 75m, chargeDescription: "Logo cleanup");
+        var invoice = await _invoiceService.CreateFromSalesOrderAsync(order.Id);
+        var taxedAll = Math.Round(575m * 0.0825m, 4, MidpointRounding.AwayFromZero);
+        invoice.TaxAmount.Should().Be(taxedAll, "no design keyword matches \"Logo cleanup\" when the draft is built");
+        var mapping = new LabelsMis.Web.Services.QuickBooks.QuickBooksMappingService(_db, new StubCurrentUserService(TestUserId));
+        var previews = new LabelsMis.Web.Services.QuickBooks.QuickBooksInvoiceService(_db, _invoiceService, mapping, new StubCurrentUserService(TestUserId));
+        var charge = await _db.InvoiceLines.AsNoTracking().SingleAsync(l => l.InvoiceId == invoice.Id && l.SalesOrderLineId == null);
+
+        var defaultKeywords = await SetDesignKeywordsAsync(QuickBooksMapping.Default.DesignKeywords + ", logo");
+        try
+        {
+            // The keyword now says design, but this draft taxed the line: QuickBooks must match the invoice, and the preview says so.
+            var stale = (await previews.GetPreviewAsync(invoice.Id))!;
+            var staleLine = stale.Lines.Single(l => l.InvoiceLineId == charge.Id);
+            staleLine.LineType.Should().Be(nameof(QbLineType.Design));
+            staleLine.NonTaxable.Should().BeFalse("the stored tax code (TAX) is what the invoice's tax and PDF used");
+            stale.Warnings.Should().ContainSingle(w => w.Contains("Logo cleanup") && w.Contains("QuickBooks gets TAX") && w.Contains("Edit the order"));
+
+            // A rebuild settles the codes under the current keywords; the disagreement is gone.
+            await _invoiceService.SyncDraftFromSalesOrderAsync(order.Id);
+            _db.ChangeTracker.Clear();
+            (await _db.Invoices.AsNoTracking().SingleAsync(i => i.Id == invoice.Id)).TaxAmount
+                .Should().Be(Math.Round(500m * 0.0825m, 4, MidpointRounding.AwayFromZero));
+            var settled = (await previews.GetPreviewAsync(invoice.Id))!;
+            settled.Lines.Single(l => !l.IsProductLine).NonTaxable.Should().BeTrue();
+            settled.Warnings.Should().NotContain(w => w.Contains("QuickBooks gets"));
+        }
+        finally
+        {
+            await SetDesignKeywordsAsync(defaultKeywords);
+        }
+    }
+
+    [Fact]
+    public async Task ItemOverrideToDesign_OnASentInvoice_LeavesItsTaxAlone_AndQuickBooksGetsTax()
+    {
+        var order = await SeedOrderAsync(quantity: 100, unitPrice: 1m, chargeAmount: 75m, chargeDescription: "Logo cleanup");
+        var invoice = await _invoiceService.CreateFromSalesOrderAsync(order.Id);
+        var taxedAll = Math.Round(175m * 0.0825m, 4, MidpointRounding.AwayFromZero);
+        var sent = await _db.Invoices.SingleAsync(i => i.Id == invoice.Id);
+        sent.MarkSent(null, TestUserId, DateTime.UtcNow);
+        await _db.SaveChangesAsync();
+        var mapping = new LabelsMis.Web.Services.QuickBooks.QuickBooksMappingService(_db, new StubCurrentUserService(TestUserId));
+        var previews = new LabelsMis.Web.Services.QuickBooks.QuickBooksInvoiceService(_db, _invoiceService, mapping, new StubCurrentUserService(TestUserId));
+        var charge = await _db.InvoiceLines.AsNoTracking().SingleAsync(l => l.InvoiceId == invoice.Id && l.SalesOrderLineId == null);
+
+        await previews.SetLineOverridesAsync(invoice.Id, charge.Id, "Design", null);
+        _db.ChangeTracker.Clear();
+
+        (await _db.Invoices.AsNoTracking().SingleAsync(i => i.Id == invoice.Id)).TaxAmount.Should().Be(taxedAll, "a sent invoice is never rewritten");
+        (await _db.InvoiceLines.AsNoTracking().SingleAsync(l => l.Id == charge.Id)).TaxCode.Should().Be("TAX");
+        var preview = (await previews.GetPreviewAsync(invoice.Id))!;
+        var line = preview.Lines.Single(l => l.InvoiceLineId == charge.Id);
+        line.LineType.Should().Be(nameof(QbLineType.Design));
+        line.NonTaxable.Should().BeFalse("QuickBooks must tax what the sent invoice taxed");
+        preview.Warnings.Should().ContainSingle(w => w.Contains("QuickBooks gets TAX") && w.Contains("void it and generate a new one"));
+    }
+
+    /// <summary>Sets the Setup → QuickBooks design keywords (creating the settings row if needed) and
+    /// returns what they were, so a test can put them back.</summary>
+    private async Task<string> SetDesignKeywordsAsync(string designKeywords)
+    {
+        var settings = await _db.QuickBooksSettings.SingleOrDefaultAsync();
+        if (settings is null)
+        {
+            settings = QuickBooksSettings.CreateDefault(TestUserId, DateTime.UtcNow);
+            _db.QuickBooksSettings.Add(settings);
+        }
+
+        var before = settings.DesignKeywords;
+        settings.Update(settings.ToMapping() with { DesignKeywords = designKeywords }, TestUserId, DateTime.UtcNow);
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+        return before;
     }
 
     [Fact]
