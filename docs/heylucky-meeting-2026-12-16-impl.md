@@ -37,11 +37,18 @@ How it works:
   floor; a rate at the floor gets a **min** badge; the JS preview matches the server rule.
 - The shipment page says *"(the UPS minimum; cost × multiplier would be less)"* when the floor is
   what was billed; the method line reads "Carrier cost × 1.5, UPS at least $20.00".
-- Scope: **per shipment**. The invoice sums its shipments' billed shipping, so an order shipped in
-  two UPS boxes bills at least $40. Assumption: this follows the existing model where each shipment
+- Scope: **per shipment** — one floor per `Shipment` row, however many boxes it has. A shipment's
+  carrier cost covers all its packages (WWEX quotes the shipment; a hand-recorded one sums its
+  package costs), and the floor is applied once to that total. So one UPS shipment of two boxes
+  bills at least $20; two separate UPS shipments on one order bill at least $40 (the invoice sums
+  its shipments' billed shipping). Assumption: this follows the existing model where each shipment
   owns its billed shipping (`Shipment.BilledShipping`) and the invoice adds them up
   (`InvoiceShippingRules`); the shop's phrasing ("UPS services always have a minimum") reads as
-  per-shipment too. Easy to revisit if they meant per order.
+  per-shipment too. Easy to revisit if they meant per order or per package. Tests:
+  `SetCarrierCost_OnUpsShipmentWithTwoPackages_BillsOneMinimumNotOnePerPackage`,
+  `BoughtLabel_WithTwoBoxes_IsOneShipment_AndBillsTheMinimumOnce`,
+  `HandRecordedUpsShipment_WithTwoPackages_BillsTheMinimumOnce`,
+  `TwoUpsShipmentsOnOneOrder_EachBillTheMinimum_TheInvoiceSumsThem`.
 - Explicit overrides: a shipping amount **set by hand on a draft invoice still wins**, minimum
   included (deliberate — Accounting may be matching a quote). It is never silent: the invoice page
   now says *"Set by hand — the shipments would bill $20.00"* (`InvoiceShippingResolution.AutomaticAmount`
@@ -133,27 +140,55 @@ Sleeves / Buyout). Now:
   nothing extra. The QuickBooks preview says "non-taxable (NON)" on design lines, and the payload
   sends `TaxCodeRef NON` for them whatever the Design item's own taxable flag in QuickBooks is
   (other lines still follow their item). No schema change (`InvoiceLine.TaxCode` already existed).
+- **QuickBooks follows the stored code, not the live keywords.** The preview/payload's NON-for-design
+  flag is read from `InvoiceLine.TaxCode` — the code the invoice's tax, total and PDF were computed
+  with — so QuickBooks and the LabelShop invoice always agree on what was taxed. The live
+  keywords/item still say what the line *is* on the preview; when the two disagree the preview adds
+  a warning saying what QuickBooks gets and how to settle it: a draft built before a keyword was
+  added ("Edit the order (the draft rebuilds) or change the line's item here"), or an item set to
+  Design by hand on a *sent* invoice, whose tax is never rewritten ("void it and generate a new
+  one"). A tax-exempt customer's lines carry their item's code as before. Tests:
+  `Preview_TellsQuickBooksWhatTheInvoiceTaxed_WhenTheKeywordsChangedAfterTheDraftWasBuilt`,
+  `ItemOverrideToDesign_OnASentInvoice_LeavesItsTaxAlone_AndQuickBooksGetsTax`.
+- Where tax is computed: **only on the invoice**. Estimates, quotes and sales orders carry no tax
+  anywhere in LabelShop (no field, no PDF line), so there is no estimate/order tax for the design
+  rule to reach; the classification runs when invoice lines are built or re-settled (above).
 
 ## Tests and commands
 
 ```
 export PATH=$HOME/.dotnet:$HOME/.dotnet/tools:$PATH DOTNET_ROOT=$HOME/.dotnet
 dotnet build LabelsMis.sln                      # 0 warnings, 0 errors (warnings are errors)
-dropdb labels_mis_test; createdb labels_mis_test
-ConnectionStrings__Default='Host=localhost;Port=5432;Database=labels_mis_test;Username=Thaddeus;Password=' \
+createdb labels_mis_fu_<label>                  # a NEW throwaway database per run (local Postgres is trust-auth)
+ConnectionStrings__Default='Host=localhost;Port=5432;Database=labels_mis_fu_<label>;Username=Thaddeus' \
   dotnet test LabelsMis.sln --no-build -m:1 -- xUnit.ParallelizeTestCollections=false
 dotnet ef migrations script --idempotent --no-build --project src/LabelsMis.Infrastructure --startup-project src/LabelsMis.Web
 ```
 
-| Project | origin/main 5e7284a | branch 3e31e96 |
-|---|---|---|
-| Domain | 851 pass, 1 skip | **914 pass**, 1 skip |
-| Infrastructure | 76 pass | 76 pass |
-| Web | 355 pass, 1 fail | **369 pass**, 1 fail |
+Every integration fixture (15 files under `tests/`) reads `ConnectionStrings__Default` first and only
+falls back to `labels_mis_test`; no test reads `appsettings*.json` or uses `WebApplicationFactory`.
+The follow-up verification of 2026-12-16 (parent review) ran each suite on its own brand-new
+database and checked `pg_stat_database` for `labels_mis` / `labels_mis_test` before and after
+(no tuples inserted, updated or deleted).
 
-The one Web failure, `CarrierTrackingTests.Poller_TurnsAShipmentDelivered_AndStopsAskingAboutIt`,
+| Project | origin/main 5e7284a (fresh DB) | branch, first run (fresh DB) | both, second run on the same DB |
+|---|---|---|---|
+| Domain | 851 pass, 1 skip | **915 pass**, 1 skip | same |
+| Infrastructure | 76 pass | 76 pass | 67 pass, **9 fail** (both) |
+| Web | 355 pass, 1 fail | **372 pass**, 1 fail | 2 fail (both) |
+
+The one first-run Web failure, `CarrierTrackingTests.Poller_TurnsAShipmentDelivered_AndStopsAskingAboutIt`,
 fails identically on origin/main (already noted in the LabelShop README as a pre-existing
 time-of-day failure from the carrier-labels work). Not touched here.
+
+**Re-running the suite on a database that already ran it** fails 11 tests — the *identical* set
+on origin/main and on this branch: `MasterDataPersistenceTests` ×7 and
+`TransactionFlowPersistenceTests` ×2 insert fixed codes/names (`23505 duplicate key … IX_Customer_Code`,
+`IX_ShippingMethod_Name`, …), `CarrierLabelFileTests.AShipmentRecordedByHand_HasNoLabelToPrint`
+reuses a fixed tracking number, plus the poller test. That is what a run against the long-lived
+shared `labels_mis_test` shows (67/9 and 2 Web failures). It is residue from pre-existing fixture
+hygiene on main, not a regression of this branch; a separate task should give those fixtures
+unique keys. Until then: fresh database per run.
 
 New tests: `ShippingBillingRulesTests` (rewritten), `ShipmentBillingTests` (+5),
 `ShippingMethodTests` (+6), `InvoiceShippingRulesTests` (+3), `UpsMinimumBillingTests` (8, real
@@ -216,8 +251,36 @@ After deploy, on the live site (nothing of this was done; Thad decides):
 - A hand-set invoice shipping amount beats the minimum (now visibly).
 - "Design" = the QuickBooks design keywords / Design item. A line that the shop considers design
   but describes with none of the keywords stays taxable until the keyword is added or the item is
-  set to Design on the preview.
+  set to Design on the preview. Keywords match the **start of a word**, case-insensitively, in the
+  order Die Creation → Rush → Design: "art" matches "Artwork" and "art charge" (also "article");
+  "Rush artwork" is a rush charge (taxed); "Plate art" is die creation (taxed).
+- QuickBooks is told what the invoice taxed (the stored line code), never a reclassification the
+  invoice itself did not get; the preview warns when they differ (see 3).
 - Shipping-method services are limited to the seven WWEX quotes for the account. Adding a service
   WWEX does not quote would make Record shipment fall back to the default service.
 - `dotnet ef` tools are 10.0.12 against runtime 10.0.16 (warning only, as before).
 - `.github` CI has been red since August for unrelated reasons; CI does not gate the DO deploy.
+- Nine Infrastructure tests and one Web test fail on a database that has already run the suite
+  (fixed keys; identical on origin/main) — run on a fresh database until a separate task fixes
+  the fixtures (see Tests and commands).
+
+### Decisions that need Thad (left as built, nothing changed silently)
+
+1. **Hand-set invoice shipping below the UPS minimum.** Today an amount typed on a draft invoice
+   wins over the floor and the page says "Set by hand — the shipments would bill $20.00". If
+   "always a minimum of $20" means Accounting must not be able to go under it either, the change
+   is one line in `InvoiceShippingRules.Resolve` (floor the manual amount at the shipments'
+   automatic amount when that amount is the UPS minimum) plus a page message; the test
+   `InvoiceOverride_StillWins_ButSaysWhatTheShipmentsWouldBill` pins the current choice.
+2. **The order's quoted shipping is not floored.** Before anything ships, a draft invoice bills the
+   CSR-typed `SalesOrder.ShippingCost`. An order on a UPS method quoted under $20 that is invoiced
+   **bill-before-ship** goes out at the quote; once a shipment is recorded the invoice follows the
+   shipment and the floor applies. Options: floor the quote on UPS methods, warn on the order form,
+   or leave it (a quote is a price the CSR chose).
+3. **Per shipment vs per order.** If the shop meant one $20 minimum per *order* (two shipments on
+   one order → $20, not $40), `InvoiceShippingRules.Resolve` is where the sum would be floored
+   instead of each shipment.
+4. **Tax-exempt customers in QuickBooks.** Unchanged: their lines go to QuickBooks with their
+   item's code (TAX for a taxable item) and the exemption is the customer's record in QuickBooks,
+   while LabelShop prints $0 tax. Sending NON for every line of an exempt customer would make the
+   two agree without depending on the QuickBooks customer flag; not done here (pre-existing rule).
