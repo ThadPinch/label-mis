@@ -95,6 +95,21 @@ public class ShipmentBillingTests
     }
 
     [Fact]
+    public void SetCarrierCost_OnUpsShipmentWithTwoPackages_BillsOneMinimumNotOnePerPackage()
+    {
+        // The minimum is per shipment, not per box: a multi-package UPS shipment has one carrier
+        // cost and gets one floor. (Two separate shipments each get their own.)
+        var shipment = Pending(Carrier.Ups);
+        shipment.AddPackage(ShipmentPackage.Create(Guid.NewGuid(), shipment.Id, 1, 1m, 0m, 0m, 0m, 0m, UserId, Now));
+        shipment.AddPackage(ShipmentPackage.Create(Guid.NewGuid(), shipment.Id, 2, 1m, 0m, 0m, 0m, 0m, UserId, Now));
+
+        shipment.SetCarrierCost(12m, ShippingMethodType.Carrier, Settings, UserId, Now);
+
+        shipment.Packages.Should().HaveCount(2);
+        shipment.BilledShipping.Should().Be(20m, "12 × 1.5 = 18 is under the floor once; two packages do not make two minimums");
+    }
+
+    [Fact]
     public void StartLabelPurchase_MakesTheShipmentUps_SoItsBilledShippingGetsTheMinimum()
     {
         // A label bought through LabelShop is always UPS, whatever carrier the pending shipment said.

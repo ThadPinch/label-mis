@@ -80,6 +80,49 @@ public class UpsMinimumBillingTests : CarrierShipmentTestHost
     }
 
     [Fact]
+    public async Task BoughtLabel_WithTwoBoxes_IsOneShipment_AndBillsTheMinimumOnce()
+    {
+        await SaveKeysAsync();
+        // Multiplier 1 and a $25 floor: two 1 lb boxes are $11 each on the fake carrier, $22 for the
+        // shipment — under the floor once. Per package the floor would make it $50.
+        await SetBillingAsync(multiplier: 1m, upsMinimum: 25m);
+        var order = await SeedOrderAsync(ShippingMethodType.Carrier, 500);
+        var invoice = await WithInvoicesAsync(invoices => invoices.CreateFromSalesOrderAsync(order.OrderId));
+
+        try
+        {
+            var result = await BuyAsync(order, "GND", Box(1m), Box(1m));
+
+            result.Confirmed.Should().BeTrue();
+            var shipment = (await ReadShipmentAsync(result.ShipmentId))!;
+            shipment.Packages.Should().HaveCount(2);
+            shipment.CarrierCost.Should().Be(22m, "the carrier charges the shipment, all boxes together");
+            shipment.BilledShipping.Should().Be(25m, "one shipment, one floor — not one per box");
+            (await InvoiceShippingAsync(invoice.Id)).Should().Be(25m);
+        }
+        finally
+        {
+            await SetBillingAsync(multiplier: 1.5m, upsMinimum: ShippingBillingSettings.DefaultUpsMinimumCharge);
+        }
+    }
+
+    [Fact]
+    public async Task HandRecordedUpsShipment_WithTwoPackages_BillsTheMinimumOnce()
+    {
+        await SetBillingAsync(multiplier: 1.5m, upsMinimum: 20m);
+        var order = await SeedOrderAsync(ShippingMethodType.Carrier, 500);
+        var invoice = await WithInvoicesAsync(invoices => invoices.CreateFromSalesOrderAsync(order.OrderId));
+
+        // No shipment-level cost typed: the two package costs ($6 each) become the carrier cost, $12 × 1.5 = $18.
+        var shipment = await RecordByHandAsync(order, LabelsMis.Domain.Enums.Carrier.Ups, carrierCost: null, packageCosts: [6m, 6m]);
+
+        shipment.Packages.Should().HaveCount(2);
+        shipment.CarrierCost.Should().Be(12m);
+        shipment.BilledShipping.Should().Be(20m, "the floor is per shipment: two boxes in one shipment bill one minimum, not $40");
+        (await InvoiceShippingAsync(invoice.Id)).Should().Be(20m);
+    }
+
+    [Fact]
     public async Task HandRecordedShipment_UpsGetsTheMinimum_FedExDoesNot()
     {
         await SetBillingAsync(multiplier: 1.5m, upsMinimum: 20m);
@@ -193,8 +236,9 @@ public class UpsMinimumBillingTests : CarrierShipmentTestHost
             await general.UpdateShippingBillingAsync(current.LocalDeliveryFee, multiplier, upsMinimum);
         });
 
+    /// <param name="packageCosts">One package per cost (default: a single package with no cost of its own).</param>
     private Task<LabelsMis.Domain.Entities.Shipment> RecordByHandAsync(
-        SeededOrder order, LabelsMis.Domain.Enums.Carrier carrier, decimal? carrierCost) =>
+        SeededOrder order, LabelsMis.Domain.Enums.Carrier carrier, decimal? carrierCost, decimal[]? packageCosts = null) =>
         WithShipmentsAsync(shipments => shipments.CreateManualShipmentAsync(
             order.OrderId,
             new ManualShipmentInput(
@@ -202,7 +246,9 @@ public class UpsMinimumBillingTests : CarrierShipmentTestHost
                 carrier,
                 CustomerAddress,
                 order.ShipLines(),
-                [new ManualPackageInput(1m, 12m, 10m, 8m, 0m, $"1Z999AA1{Guid.NewGuid().ToString("N")[..10].ToUpperInvariant()}", 0m)],
+                (packageCosts ?? [0m])
+                    .Select(cost => new ManualPackageInput(1m, 12m, 10m, 8m, 0m, $"1Z999AA1{Guid.NewGuid().ToString("N")[..10].ToUpperInvariant()}", cost))
+                    .ToList(),
                 carrierCost)));
 
     private Task<decimal> InvoiceShippingAsync(Guid invoiceId) =>
