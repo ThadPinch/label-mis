@@ -169,20 +169,46 @@
                         @switch (shipping.Source)
                         {
                             case LabelsMis.Domain.Shipping.InvoiceShippingSource.Manual:
-                                @:Set by hand
-                                @if (shipping.OverridesAutomatic)
+                                @if (shipping.MinimumApplied)
                                 {
-                                    <span id="invoice-shipping-automatic"> — the shipments would bill @shipping.AutomaticAmount!.Value.ToString("C2")</span>
+                                    <span id="invoice-shipping-minimum">Set by hand at @shipping.AmountBeforeMinimum!.Value.ToString("C2") — raised to the UPS minimum, @shipping.Amount.ToString("C2")</span>
+                                    @if (shipping.OverridesAutomatic)
+                                    {
+                                        <span id="invoice-shipping-automatic"> (without it the invoice would bill @shipping.AutomaticAmount!.Value.ToString("C2"))</span>
+                                    }
+                                }
+                                else
+                                {
+                                    @:Set by hand
+                                    @if (shipping.OverridesAutomatic)
+                                    {
+                                        <span id="invoice-shipping-automatic"> — the shipments would bill @shipping.AutomaticAmount!.Value.ToString("C2")</span>
+                                    }
                                 }
                                 break;
                             case LabelsMis.Domain.Shipping.InvoiceShippingSource.Shipments:
                                 @:Billed shipping from the order's shipments
+                                @if (shipping.MinimumApplied)
+                                {
+                                    <span id="invoice-shipping-minimum"> — raised to the UPS minimum, @shipping.Amount.ToString("C2")</span>
+                                }
                                 break;
                             case LabelsMis.Domain.Shipping.InvoiceShippingSource.Pending:
                                 @:Pending carrier cost on @string.Join(", ", shipping.PendingShipmentNumbers) — enter it on the shipment
+                                @if (shipping.MinimumApplied)
+                                {
+                                    <span id="invoice-shipping-minimum">; held at the UPS minimum, @shipping.Amount.ToString("C2"), meanwhile</span>
+                                }
                                 break;
                             default:
-                                @:Quoted on the order — replaced by billed shipping once it ships
+                                @if (shipping.MinimumApplied)
+                                {
+                                    <span id="invoice-shipping-minimum">Quoted @shipping.AmountBeforeMinimum!.Value.ToString("C2") on the order — raised to the UPS minimum, @shipping.Amount.ToString("C2"); replaced by billed shipping once it ships</span>
+                                }
+                                else
+                                {
+                                    @:Quoted on the order — replaced by billed shipping once it ships
+                                }
                                 break;
                         }
                     </div>
@@ -198,6 +224,10 @@
                                     <button type="submit" name="clear" value="true" class="btn btn-outline-secondary">Automatic</button>
                                 }
                             </div>
+                            @if (shipping.UpsMinimum > 0m)
+                            {
+                                <div class="form-text" id="invoice-shipping-floor">UPS minimum @shipping.UpsMinimum.ToString("C2") applies whatever is typed.</div>
+                            }
                             <span asp-validation-for="ShippingOverride" class="text-danger small"></span>
                         </form>
                     }

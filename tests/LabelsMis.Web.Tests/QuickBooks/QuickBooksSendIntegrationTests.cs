@@ -332,6 +332,61 @@ public class QuickBooksSendIntegrationTests : QuickBooksTestHost, IAsyncLifetime
     }
 
     [Fact]
+    public async Task Send_BillBeforeShipOnAUpsMethod_ShippingLineIsAtLeastTheUpsMinimum_EvenForAStaleDraft()
+    {
+        await ConnectAsync();
+        // A draft written while the minimum was off (a draft from before the rule), quoted $10 on a UPS method ...
+        await SetUpsMinimumAsync(0m);
+        SeededInvoice invoice;
+        try
+        {
+            invoice = await SeedReadyInvoiceAsync(methodCarrier: Carrier.Ups, quotedShipping: 10m);
+            (await ReadInvoiceAsync(invoice.Id)).ShippingAmount.Should().Be(10m);
+        }
+        finally
+        {
+            await SetUpsMinimumAsync(20m);
+        }
+
+        // ... is re-settled when it is queued, so QuickBooks, the preview and the invoice all say $20.
+        (await QueueAsync(invoice.Id)).Queued.Should().BeTrue();
+        (await Worker.RunOnceAsync(default)).Should().BeTrue();
+
+        var saved = await ReadInvoiceAsync(invoice.Id);
+        saved.ShippingAmount.Should().Be(20m, "queuing re-applies the shipping rules before anything leaves");
+        saved.Total.Should().Be(saved.Subtotal + saved.TaxAmount + 20m);
+        saved.QbTotal.Should().Be(560m, "500 labels + 8% fake tax on them + the $20 minimum");
+        var body = JsonNode.Parse(Api.Writes.Single(w => w.Resource == "invoice").Body!)!;
+        var shippingLine = body["Line"]!.AsArray().Single(l => l!["Description"]!.GetValue<string>() == "Shipping")!;
+        shippingLine["Amount"]!.GetValue<decimal>().Should().Be(20m);
+        var preview = await InSendAppAsync(sp => sp.GetRequiredService<QuickBooksInvoiceService>().GetPreviewAsync(invoice.Id));
+        preview!.Shipping.Amount.Should().Be(20m);
+    }
+
+    [Fact]
+    public async Task Send_BillBeforeShipOnAFedExMethod_ShippingLineIsTheQuote()
+    {
+        await ConnectAsync();
+        var invoice = await SeedReadyInvoiceAsync(methodCarrier: Carrier.Fedex, quotedShipping: 10m);
+
+        (await QueueAsync(invoice.Id)).Queued.Should().BeTrue();
+        (await Worker.RunOnceAsync(default)).Should().BeTrue();
+
+        (await ReadInvoiceAsync(invoice.Id)).ShippingAmount.Should().Be(10m, "the minimum is UPS-only");
+        var body = JsonNode.Parse(Api.Writes.Single(w => w.Resource == "invoice").Body!)!;
+        body["Line"]!.AsArray().Single(l => l!["Description"]!.GetValue<string>() == "Shipping")!["Amount"]!.GetValue<decimal>().Should().Be(10m);
+    }
+
+    private Task SetUpsMinimumAsync(decimal minimum) =>
+        InSendAppAsync(async sp =>
+        {
+            var general = sp.GetRequiredService<GeneralSettingsService>();
+            var current = await general.GetOrCreateAsync();
+            await general.UpdateShippingBillingAsync(current.LocalDeliveryFee, current.CarrierCostMultiplier, minimum);
+            return 0;
+        });
+
+    [Fact]
     public async Task Send_UpdateHitByAStaleSyncToken_RereadsAndRetriesOnce()
     {
         await ConnectAsync();
@@ -942,7 +997,8 @@ public class QuickBooksSendIntegrationTests : QuickBooksTestHost, IAsyncLifetime
     /// 0.50 with $35 shipping quoted, and its invoice flagged bill-before-ship so it is Ready.</summary>
     private Task<SeededInvoice> SeedReadyInvoiceAsync(PaymentTerms terms) => SeedReadyInvoiceAsync(true, terms);
 
-    private async Task<SeededInvoice> SeedReadyInvoiceAsync(bool billBeforeShip = true, PaymentTerms terms = PaymentTerms.Net30)
+    private async Task<SeededInvoice> SeedReadyInvoiceAsync(
+        bool billBeforeShip = true, PaymentTerms terms = PaymentTerms.Net30, Carrier? methodCarrier = null, decimal quotedShipping = 35m)
     {
         var now = DateTime.UtcNow;
         var suffix = Guid.NewGuid().ToString("N")[..8].ToUpperInvariant();
@@ -954,6 +1010,14 @@ public class QuickBooksSendIntegrationTests : QuickBooksTestHost, IAsyncLifetime
 
         await InDbAsync(async db =>
         {
+            Guid? methodId = null;
+            if (methodCarrier is { } carrier)
+            {
+                methodId = Guid.NewGuid();
+                db.ShippingMethods.Add(ShippingMethod.Create(methodId.Value, $"Send {carrier} {suffix}", ShippingMethodType.Carrier,
+                    quotedShipping, true, TestUserId, now, carrier: carrier));
+            }
+
             db.Suppliers.Add(Supplier.Create(supplierId, $"Send Sup {suffix}", $"SS{suffix}"[..10], "Net 30", 7, null, TestUserId, now));
             var customer = Customer.Create(customerId, $"Send Customer {suffix}", $"SC{suffix}"[..10],
                 terms, false, 0.45m, CustomerStatus.Active, null, null, TestUserId, now);
@@ -974,7 +1038,7 @@ public class QuickBooksSendIntegrationTests : QuickBooksTestHost, IAsyncLifetime
 
             order = SalesOrder.CreateOpen(
                 Guid.NewGuid(), $"SO-{suffix}", customerId, null, null, null, now, null, null, null,
-                null, 35m, ShippingAddress.Empty, TestUserId, now);
+                methodId, quotedShipping, ShippingAddress.Empty, TestUserId, now);
             var line = SalesOrderLine.Create(
                 Guid.NewGuid(), order.Id, 1, product.Id, "Send test labels", null, 1000, 0.50m, null, null, TestUserId, now);
             order.AddLine(line);

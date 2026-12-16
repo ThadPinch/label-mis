@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using LabelsMis.Domain.Common;
 using LabelsMis.Domain.Entities;
 using LabelsMis.Domain.Enums;
 using LabelsMis.Domain.Invoicing;
@@ -290,6 +291,10 @@ public class InvoiceService(
 
     public async Task<InvoiceDetail?> GetDetailAsync(Guid id, CancellationToken cancellationToken = default)
     {
+        // A draft follows the shipping rules as they stand the moment it is looked at (and so when
+        // it is emailed or printed from here): nothing is shown or sent under the UPS minimum.
+        await RefreshDraftShippingAsync(id, cancellationToken);
+
         var invoice = await db.Invoices
             .Include(i => i.Customer).ThenInclude(c => c.Addresses)
             .Include(i => i.SalesOrder)
@@ -751,10 +756,12 @@ public class InvoiceService(
 
     /// <summary>
     /// The shipping a draft invoice for this order should carry (<see cref="InvoiceShippingRules"/>):
-    /// the override; else the order's shipped shipments' billed shipping; else the quote. Shipments
-    /// recorded before billed shipping existed are derived on the fly from the order's method and
-    /// their carrier cost (or package costs), exactly as a new shipment would be. With an override
-    /// the automatic amount is still worked out, so the page can show what the override departs from.
+    /// the override; else the order's shipped shipments' billed shipping; else the quote — none of
+    /// them under the invoice's UPS minimum (<see cref="InvoiceShippingRules.UpsMinimumFloor"/>: one
+    /// per shipped UPS shipment, or one for an unshipped order on a UPS method). Shipments recorded
+    /// before billed shipping existed are derived on the fly from the order's method and their
+    /// carrier cost (or package costs), exactly as a new shipment would be. With an override the
+    /// automatic amount is still worked out, so the page can show what the override departs from.
     /// </summary>
     private async Task<InvoiceShippingResolution> ResolveShippingAsync(
         Guid salesOrderId,
@@ -769,24 +776,60 @@ public class InvoiceService(
             .Select(s => new { s.ShipmentNumber, s.BilledShipping, s.Carrier, s.CarrierCost, s.TotalShippingCost })
             .ToListAsync(cancellationToken);
 
-        List<ShippedShipmentBilling> billing;
-        if (shipped.All(s => s.BilledShipping is not null))
+        var method = await db.SalesOrders.AsNoTracking()
+            .Where(o => o.Id == salesOrderId)
+            .Select(o => new
+            {
+                Type = o.ShippingMethod == null ? (ShippingMethodType?)null : o.ShippingMethod.MethodType,
+                Carrier = o.ShippingMethod == null ? null : o.ShippingMethod.Carrier
+            })
+            .FirstOrDefaultAsync(cancellationToken);
+        var settings = await LoadShippingBillingSettingsAsync(cancellationToken);
+        var billing = shipped
+            .Select(s => DeriveBilling(s.ShipmentNumber, s.BilledShipping, s.Carrier, s.CarrierCost, s.TotalShippingCost, method?.Type, settings))
+            .ToList();
+        var upsMinimum = InvoiceShippingRules.UpsMinimumFloor(method?.Type, method?.Carrier, billing, settings);
+
+        return InvoiceShippingRules.Resolve(manualOverride, quotedShipping, currentAmount, billing, upsMinimum);
+    }
+
+    /// <summary>
+    /// Re-applies a draft, unexported invoice's shipping when the rules now say something else than
+    /// what it carries — a shipment since recorded, a changed multiplier or UPS minimum, or a draft
+    /// written before the minimum reached quotes and overrides. Runs whenever the invoice is looked
+    /// at or is about to leave (emailed, queued for QuickBooks), so nothing goes out under the rule.
+    /// Sent, paid and exported invoices are never touched.
+    /// </summary>
+    public async Task<InvoiceSyncResult> RefreshDraftShippingAsync(Guid invoiceId, CancellationToken cancellationToken = default)
+    {
+        var invoice = await db.Invoices
+            .Include(i => i.SalesOrder)
+            .SingleOrDefaultAsync(i => i.Id == invoiceId, cancellationToken);
+        if (invoice is null)
         {
-            billing = shipped.Select(s => new ShippedShipmentBilling(s.ShipmentNumber, s.BilledShipping)).ToList();
-        }
-        else
-        {
-            var methodType = await db.SalesOrders.AsNoTracking()
-                .Where(o => o.Id == salesOrderId)
-                .Select(o => o.ShippingMethod == null ? (ShippingMethodType?)null : o.ShippingMethod.MethodType)
-                .FirstOrDefaultAsync(cancellationToken);
-            var settings = await LoadShippingBillingSettingsAsync(cancellationToken);
-            billing = shipped
-                .Select(s => DeriveBilling(s.ShipmentNumber, s.BilledShipping, s.Carrier, s.CarrierCost, s.TotalShippingCost, methodType, settings))
-                .ToList();
+            return new InvoiceSyncResult(InvoiceSyncOutcome.NoInvoice);
         }
 
-        return InvoiceShippingRules.Resolve(manualOverride, quotedShipping, currentAmount, billing);
+        if (invoice.QbExportedAt is not null)
+        {
+            return new InvoiceSyncResult(InvoiceSyncOutcome.SkippedExported, invoice.InvoiceNumber);
+        }
+
+        if (invoice.Status is not InvoiceStatus.Draft)
+        {
+            return new InvoiceSyncResult(InvoiceSyncOutcome.SkippedSent, invoice.InvoiceNumber);
+        }
+
+        var resolution = await ResolveShippingAsync(
+            invoice.SalesOrderId, invoice.ShippingOverride, invoice.SalesOrder.ShippingCost, invoice.ShippingAmount, cancellationToken);
+        if (resolution.Amount == invoice.ShippingAmount)
+        {
+            return new InvoiceSyncResult(InvoiceSyncOutcome.Updated, invoice.InvoiceNumber);
+        }
+
+        invoice.ApplyShipping(resolution.Amount, currentUser.UserId ?? TenantConstants.SystemUserId, DateTime.UtcNow);
+        await db.SaveChangesAsync(cancellationToken);
+        return new InvoiceSyncResult(InvoiceSyncOutcome.Updated, invoice.InvoiceNumber);
     }
 
     private async Task<ShippingBillingSettings> LoadShippingBillingSettingsAsync(CancellationToken cancellationToken) =>
@@ -794,9 +837,9 @@ public class InvoiceService(
             .Select(g => new ShippingBillingSettings(g.LocalDeliveryFee, g.CarrierCostMultiplier, g.UpsMinimumCharge))
             .FirstOrDefaultAsync(cancellationToken) ?? ShippingBillingSettings.Default;
 
-    /// <summary>A shipped shipment's billed shipping; shipments recorded before billed shipping
-    /// existed are derived from the order's method, their carrier and their carrier (or package)
-    /// cost, exactly as a new shipment would be (so a UPS one gets the UPS minimum too).</summary>
+    /// <summary>A shipped shipment's billed shipping and carrier; shipments recorded before billed
+    /// shipping existed are derived from the order's method, their carrier and their carrier (or
+    /// package) cost, exactly as a new shipment would be (so a UPS one gets the UPS minimum too).</summary>
     private static ShippedShipmentBilling DeriveBilling(
         string shipmentNumber,
         decimal? billedShipping,
@@ -809,7 +852,7 @@ public class InvoiceService(
             methodType,
             carrier,
             carrierCost ?? (totalShippingCost > 0 ? totalShippingCost : null),
-            settings));
+            settings), carrier);
 
     /// <summary>
     /// Why each unexported, billable invoice is not ready for QuickBooks yet

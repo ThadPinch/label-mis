@@ -89,6 +89,13 @@ public class QuickBooksSendService(
                 id, invoices.GetValueOrDefault(id)?.InvoiceNumber ?? string.Empty, false, notConnected)).ToList();
         }
 
+        // A draft leaves with the shipping the rules say today (UPS minimum included), not what it
+        // carried when it was last written.
+        foreach (var draft in invoices.Values.Where(i => i.Status == InvoiceStatus.Draft && i.QbExportedAt is null && !i.NonBillable))
+        {
+            await _invoiceService.RefreshDraftShippingAsync(draft.Id, cancellationToken);
+        }
+
         var waiting = invoices.Values.Any(i => i.Status != InvoiceStatus.Void && i.QbExportedAt is null && !i.NonBillable)
             ? await _invoiceService.GetWaitingReasonsAsync(cancellationToken)
             : [];
@@ -145,6 +152,7 @@ public class QuickBooksSendService(
 
         if (invoice.Status != InvoiceStatus.Void && invoice.QbExportedAt is null && !invoice.NonBillable)
         {
+            await _invoiceService.RefreshDraftShippingAsync(invoiceId, cancellationToken);
             var waiting = await _invoiceService.GetWaitingReasonsAsync(invoiceId, cancellationToken);
             if (waiting.Count > 0)
             {

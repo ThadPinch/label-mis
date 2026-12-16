@@ -144,7 +144,13 @@ public abstract class CarrierShipmentTestHost : CarrierTestHost
     /// <summary>A set-up customer (tax form back, a billing contact with a phone) with an order of
     /// one line per quantity on a method of the given type (null = no method), shipping to the
     /// customer's address, each line with a job at Rewound.</summary>
-    protected async Task<SeededOrder> SeedOrderAsync(ShippingMethodType? methodType, params int[] quantities)
+    protected Task<SeededOrder> SeedOrderAsync(ShippingMethodType? methodType, params int[] quantities) =>
+        SeedOrderAsync(methodType, methodCarrier: null, quotedShipping: 0m, quantities);
+
+    /// <summary>An order on a method of this type and carrier (a UPS Ground order: Carrier + Ups)
+    /// with this shipping quoted on it, one line and one rewound job per quantity.</summary>
+    protected async Task<SeededOrder> SeedOrderAsync(
+        ShippingMethodType? methodType, LabelsMis.Domain.Enums.Carrier? methodCarrier, decimal quotedShipping, params int[] quantities)
     {
         var now = DateTime.UtcNow;
         var suffix = Guid.NewGuid().ToString("N")[..8].ToUpperInvariant();
@@ -162,7 +168,8 @@ public abstract class CarrierShipmentTestHost : CarrierTestHost
             {
                 methodId = Guid.NewGuid();
                 db.ShippingMethods.Add(ShippingMethod.Create(methodId.Value, $"Label {type} {suffix}", type,
-                    type == ShippingMethodType.Carrier ? 35m : 0m, type != ShippingMethodType.Pickup, TestUserId, now));
+                    type == ShippingMethodType.Carrier ? 35m : 0m, type != ShippingMethodType.Pickup, TestUserId, now,
+                    carrier: methodCarrier));
             }
 
             db.Suppliers.Add(Supplier.Create(supplierId, $"Label Sup {suffix}", $"LS{suffix}"[..10], "Net 30", 7, null, TestUserId, now));
@@ -185,7 +192,7 @@ public abstract class CarrierShipmentTestHost : CarrierTestHost
 
             var order = SalesOrder.CreateOpen(
                 orderId, $"SO-L-{suffix}", customerId, null, null, $"PO {suffix}", now, null, null, null,
-                methodId, 0m, CustomerAddress, TestUserId, now);
+                methodId, quotedShipping, CustomerAddress, TestUserId, now);
             db.SalesOrders.Add(order);
             for (var i = 0; i < quantities.Length; i++)
             {
