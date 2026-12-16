@@ -46,7 +46,7 @@ public sealed record QuickBooksNameCheck(string Saved, string Selected, QuickBoo
     }
 }
 
-/// <summary>One of the eight names the mapping holds: five items and three classes.</summary>
+/// <summary>One of the nine names the mapping holds: five items and four classes.</summary>
 public sealed record QuickBooksMappingSlot(string Key, string Label, QuickBooksCatalogKind Kind, string Name);
 
 public static class QuickBooksMappingSlots
@@ -62,7 +62,8 @@ public static class QuickBooksMappingSlots
         new(nameof(QuickBooksMapping.DieCreationItem), "Die creation item", QuickBooksCatalogKind.Item, mapping.DieCreationItem),
         new(nameof(QuickBooksMapping.RollLabelClass), "Roll label class", QuickBooksCatalogKind.Class, mapping.RollLabelClass),
         new(nameof(QuickBooksMapping.ShrinkSleevesClass), "Shrink sleeves class", QuickBooksCatalogKind.Class, mapping.ShrinkSleevesClass),
-        new(nameof(QuickBooksMapping.BuyoutClass), "Buyout class", QuickBooksCatalogKind.Class, mapping.BuyoutClass)
+        new(nameof(QuickBooksMapping.BuyoutClass), "Buyout class", QuickBooksCatalogKind.Class, mapping.BuyoutClass),
+        new(nameof(QuickBooksMapping.ShippingClass), "Shipping class", QuickBooksCatalogKind.Class, mapping.ShippingClass)
     ];
 
     /// <summary>Each slot checked against the list, keyed like <see cref="All"/>.</summary>
@@ -84,7 +85,8 @@ public static class QuickBooksMappingSlots
             DieCreationItem = Fix(QuickBooksCatalogKind.Item, mapping.DieCreationItem),
             RollLabelClass = Fix(QuickBooksCatalogKind.Class, mapping.RollLabelClass),
             ShrinkSleevesClass = Fix(QuickBooksCatalogKind.Class, mapping.ShrinkSleevesClass),
-            BuyoutClass = Fix(QuickBooksCatalogKind.Class, mapping.BuyoutClass)
+            BuyoutClass = Fix(QuickBooksCatalogKind.Class, mapping.BuyoutClass),
+            ShippingClass = Fix(QuickBooksCatalogKind.Class, mapping.ShippingClass)
         };
     }
 }

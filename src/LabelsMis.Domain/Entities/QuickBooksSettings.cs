@@ -22,6 +22,9 @@ public class QuickBooksSettings : EntityBase
     public string RollLabelClass { get; private set; } = string.Empty;
     public string ShrinkSleevesClass { get; private set; } = string.Empty;
     public string BuyoutClass { get; private set; } = string.Empty;
+
+    /// <summary>The class the shipping line always gets (Hey Lucky: "Shipping", not the product's class).</summary>
+    public string ShippingClass { get; private set; } = QuickBooksMapping.DefaultShippingClass;
     public string DesignKeywords { get; private set; } = string.Empty;
     public string RushKeywords { get; private set; } = string.Empty;
     public string DieCreationKeywords { get; private set; } = string.Empty;
@@ -58,7 +61,8 @@ public class QuickBooksSettings : EntityBase
         DesignKeywords,
         RushKeywords,
         DieCreationKeywords,
-        OutsourcedSubstrateCode);
+        OutsourcedSubstrateCode,
+        ShippingClass);
 
     /// <summary>Saves the mapping. Item and class names are required (QuickBooks needs one on
     /// every line); keyword lists may be empty (nothing then matches that charge type).</summary>
@@ -73,7 +77,8 @@ public class QuickBooksSettings : EntityBase
                      (mapping.DieCreationItem, "Die creation item"),
                      (mapping.RollLabelClass, "Roll label class"),
                      (mapping.ShrinkSleevesClass, "Shrink sleeves class"),
-                     (mapping.BuyoutClass, "Buyout class")
+                     (mapping.BuyoutClass, "Buyout class"),
+                     (mapping.ShippingClass, "Shipping class")
                  })
         {
             if (string.IsNullOrWhiteSpace(value))
@@ -133,6 +138,7 @@ public class QuickBooksSettings : EntityBase
         RollLabelClass = mapping.RollLabelClass.Trim();
         ShrinkSleevesClass = mapping.ShrinkSleevesClass.Trim();
         BuyoutClass = mapping.BuyoutClass.Trim();
+        ShippingClass = mapping.ShippingClass.Trim();
         DesignKeywords = string.Join(", ", QuickBooksMappingRules.Keywords(mapping.DesignKeywords));
         RushKeywords = string.Join(", ", QuickBooksMappingRules.Keywords(mapping.RushKeywords));
         DieCreationKeywords = string.Join(", ", QuickBooksMappingRules.Keywords(mapping.DieCreationKeywords));

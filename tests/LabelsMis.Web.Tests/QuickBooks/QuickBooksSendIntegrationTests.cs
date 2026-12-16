@@ -63,6 +63,7 @@ public class QuickBooksSendIntegrationTests : QuickBooksTestHost, IAsyncLifetime
                 (QuickBooksCatalogKind.Class, "21", "Roll Label", null),
                 (QuickBooksCatalogKind.Class, "22", "Shrink Sleeves", null),
                 (QuickBooksCatalogKind.Class, "23", "Buyout", null),
+                (QuickBooksCatalogKind.Class, "24", "Shipping", null),
                 (QuickBooksCatalogKind.Term, "31", "Net 30", null)
             };
             foreach (var e in entries)
@@ -112,7 +113,13 @@ public class QuickBooksSendIntegrationTests : QuickBooksTestHost, IAsyncLifetime
         body["DocNumber"]!.GetValue<string>().Should().Be(invoice.Number);
         body["CustomerRef"]!["value"]!.GetValue<string>().Should().Be(invoice.QbCustomerId);
         body["EmailStatus"]!.GetValue<string>().Should().Be("NeedToSend", "send later is the default");
-        body["Line"]!.AsArray().Should().HaveCount(2);
+        var sentLines = body["Line"]!.AsArray();
+        sentLines.Should().HaveCount(2);
+        sentLines[0]!["SalesItemLineDetail"]!["ClassRef"]!["value"]!.GetValue<string>().Should().Be("21", "the product line carries Roll Label");
+        sentLines[1]!["Description"]!.GetValue<string>().Should().Be("Shipping");
+        sentLines[1]!["SalesItemLineDetail"]!["ItemRef"]!["value"]!.GetValue<string>().Should().Be("2");
+        sentLines[1]!["SalesItemLineDetail"]!["ClassRef"]!["value"]!.GetValue<string>().Should().Be("24",
+            "the shipping line carries the Shipping class, not the product's (Hey Lucky, 2026-12-16)");
 
         var log = await ReadLogAsync();
         log.Where(l => l.InvoiceId == invoice.Id).Select(l => l.Operation)

@@ -13,7 +13,8 @@ public enum QbLineType
 }
 
 /// <summary>
-/// Setup → QuickBooks mapping: the QB item per line type, the QB class names, the keywords that
+/// Setup → QuickBooks mapping: the QB item per line type, the QB class names (three product
+/// classes by substrate, and the class the shipping line always gets), the keywords that
 /// classify a charge line (charges carry no type, so the description decides — see
 /// <see cref="QuickBooksMappingRules.ChargeType"/>), and the substrate code that marks a buyout.
 /// Phase 0 stores QB <em>names</em>; Phase 1 adds the ItemRef / ClassRef ids next to them.
@@ -30,8 +31,13 @@ public sealed record QuickBooksMapping(
     string DesignKeywords,
     string RushKeywords,
     string DieCreationKeywords,
-    string OutsourcedSubstrateCode)
+    string OutsourcedSubstrateCode,
+    string ShippingClass = QuickBooksMapping.DefaultShippingClass)
 {
+    /// <summary>Hey Lucky (2026-12-16): the shipping line goes to its own Shipping class, never
+    /// the product's.</summary>
+    public const string DefaultShippingClass = "Shipping";
+
     public static QuickBooksMapping Default { get; } = new(
         "Sales",
         "Shipping",
@@ -44,7 +50,8 @@ public sealed record QuickBooksMapping(
         "design, art, artwork, proof",
         "rush, expedite",
         "die, tooling, plate",
-        "OUTSOURCED");
+        "OUTSOURCED",
+        DefaultShippingClass);
 
     public string ItemFor(QbLineType type) => type switch
     {
@@ -61,7 +68,7 @@ public sealed record QuickBooksMapping(
 
     /// <summary>Every QB class name the mapping knows, for the per-line override dropdown.</summary>
     public IReadOnlyList<string> Classes =>
-        new[] { RollLabelClass, ShrinkSleevesClass, BuyoutClass }.Distinct().ToList();
+        new[] { RollLabelClass, ShrinkSleevesClass, BuyoutClass, ShippingClass }.Distinct().ToList();
 }
 
 /// <summary>What the mapping needs to know about one product (label) line.</summary>
@@ -84,7 +91,8 @@ public sealed record QbLineMapping(
 ///   outsourced line) → Buyout, shrink stock → Shrink Sleeves, else Roll Label;
 /// - charge lines → Design / Rush / Die Creation when a keyword matches the description (first
 ///   match in that order: Die Creation, Rush, Design), else Sales; class = the job's class;
-/// - the shipping line → the Shipping item, the job's class.
+/// - the shipping line → the Shipping item and the mapping's Shipping class (never the job's:
+///   Hey Lucky books shipping under its own class).
 /// A per-line override (item or class) always wins.
 /// </summary>
 public static class QuickBooksMappingRules
@@ -153,8 +161,10 @@ public static class QuickBooksMappingRules
             classOverride);
     }
 
-    public static QbLineMapping MapShippingLine(string jobClass, QuickBooksMapping mapping) =>
-        new(QbLineType.Shipping, mapping.ShippingItem, jobClass, "Shipping", "Job's class");
+    /// <summary>The shipping line: the Shipping item and the Shipping class. The job's class is
+    /// deliberately not an input, so shipping can't inherit a product class by accident.</summary>
+    public static QbLineMapping MapShippingLine(QuickBooksMapping mapping) =>
+        new(QbLineType.Shipping, mapping.ShippingItem, mapping.ShippingClass, "Shipping", "Shipping class");
 
     /// <summary>Splits a comma-separated keyword setting into lower-case keywords.</summary>
     public static IReadOnlyList<string> Keywords(string? csv) =>

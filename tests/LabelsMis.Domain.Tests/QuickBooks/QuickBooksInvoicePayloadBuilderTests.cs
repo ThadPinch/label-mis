@@ -16,6 +16,8 @@ public class QuickBooksInvoicePayloadBuilderTests
         new(QuickBooksCatalogKind.Item, "13", "Design", "Services:Design", Taxable: false),
         new(QuickBooksCatalogKind.Class, "21", "Roll Label", "Roll Label"),
         new(QuickBooksCatalogKind.Class, "22", "Buyout", "Buyout"),
+        new(QuickBooksCatalogKind.Class, "23", "Shipping", "Shipping"),
+        new(QuickBooksCatalogKind.Class, "24", "Shrink Sleeves", "Shrink Sleeves"),
         new(QuickBooksCatalogKind.Term, "31", "Net 30", "Net 30"),
         new(QuickBooksCatalogKind.Term, "32", "Net 15", "Net 15")
     ]);
@@ -32,7 +34,8 @@ public class QuickBooksInvoicePayloadBuilderTests
         PaymentTerms terms = PaymentTerms.Net30,
         bool hold = false,
         string? sendTo = null,
-        decimal? firstLineAmount = null) =>
+        decimal? firstLineAmount = null,
+        string shippingClass = "Roll Label") =>
         new(
             InvoiceId,
             "INV-1042",
@@ -48,7 +51,7 @@ public class QuickBooksInvoicePayloadBuilderTests
             new QuickBooksAddressSource("Acme Dock 4", "9 River Rd", "Suite 2", "Springfield", "IL", "62702", null),
             lines ?? [Line(1, 1000, 0.50m, firstLineAmount ?? 500m)],
             "Shipping",
-            "Roll Label",
+            shippingClass,
             shipping,
             hold,
             sendTo);
@@ -138,6 +141,40 @@ public class QuickBooksInvoicePayloadBuilderTests
 
         var (_, without) = BuildOk(Source(shipping: 0m));
         without.GetProperty("Line").GetArrayLength().Should().Be(1);
+    }
+
+    [Fact]
+    public void Build_ShippingLine_ResolvesItsOwnClassRef_NotTheProductLines()
+    {
+        // Hey Lucky (2026-12-16): a roll-label line, a shrink-sleeve line and a buyout line on one
+        // invoice; the shipping line must carry the Shipping class id, whatever the products carry.
+        var lines = new[]
+        {
+            Line(1, 1000, 0.50m, 500m, cls: "Roll Label"),
+            Line(2, 500, 0.80m, 400m, cls: "Shrink Sleeves"),
+            Line(3, 10, 12m, 120m, cls: "Buyout")
+        };
+        var (_, root) = BuildOk(Source(lines, shipping: 20m, shippingClass: "Shipping"));
+
+        Detail(root, 0).GetProperty("ClassRef").GetProperty("value").GetString().Should().Be("21");
+        Detail(root, 1).GetProperty("ClassRef").GetProperty("value").GetString().Should().Be("24");
+        Detail(root, 2).GetProperty("ClassRef").GetProperty("value").GetString().Should().Be("22");
+        var shipping = root.GetProperty("Line")[3];
+        shipping.GetProperty("Description").GetString().Should().Be("Shipping");
+        shipping.GetProperty("SalesItemLineDetail").GetProperty("ItemRef").GetProperty("value").GetString().Should().Be("12");
+        shipping.GetProperty("SalesItemLineDetail").GetProperty("ClassRef").GetProperty("value").GetString().Should().Be("23");
+    }
+
+    [Fact]
+    public void Build_ShippingClassNotInQuickBooks_IsAProblemPointingAtSetup()
+    {
+        var result = QuickBooksInvoicePayloadBuilder.Build(Source(shippingClass: "Freight Out"), Catalog, Settings());
+
+        result.Ok.Should().BeFalse();
+        var problem = result.Problems.Should().ContainSingle().Subject;
+        problem.Code.Should().Be(QuickBooksErrorMessages.Class);
+        problem.Message.Should().Contain("Shipping").And.Contain("Freight Out");
+        problem.FixUrl.Should().Be("/settings/quickbooks");
     }
 
     [Fact]

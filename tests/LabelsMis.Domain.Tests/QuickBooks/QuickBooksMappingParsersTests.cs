@@ -249,9 +249,9 @@ public class QuickBooksMappingCheckTests
     {
         var checks = QuickBooksMappingSlots.Check(QuickBooksMapping.Default, Lookup);
 
-        checks.Should().HaveCount(8);
+        checks.Should().HaveCount(9);
         checks.Where(c => c.Value.IsMissing).Select(c => c.Key).Should().BeEquivalentTo(
-            "ShippingItem", "DesignItem", "RushItem", "DieCreationItem", "ShrinkSleevesClass", "BuyoutClass");
+            "ShippingItem", "DesignItem", "RushItem", "DieCreationItem", "ShrinkSleevesClass", "BuyoutClass", "ShippingClass");
     }
 
     [Fact]

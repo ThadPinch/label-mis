@@ -62,10 +62,38 @@ public class QuickBooksMappingRulesTests
     }
 
     [Fact]
-    public void ShippingLine_UsesTheShippingItemAndTheJobClass()
+    public void ShippingLine_UsesTheShippingItemAndTheShippingClass_NeverTheJobs()
     {
-        QuickBooksMappingRules.MapShippingLine("Buyout", Map).Should().Be(
-            new QbLineMapping(QbLineType.Shipping, "Shipping", "Buyout", "Shipping", "Job's class"));
+        // Hey Lucky (2026-12-16): shipping was landing in the product's class (Roll Label / Shrink
+        // Sleeves / Buyout); it goes to its own Shipping class.
+        QuickBooksMappingRules.MapShippingLine(Map).Should().Be(
+            new QbLineMapping(QbLineType.Shipping, "Shipping", "Shipping", "Shipping", "Shipping class"));
+
+        var shop = Map with { ShippingClass = "Freight Out", RollLabelClass = "Labels" };
+        QuickBooksMappingRules.MapShippingLine(shop).Class.Should().Be("Freight Out");
+    }
+
+    [Fact]
+    public void Mapping_DefaultShippingClass_IsShipping_AndIsOfferedAsAClass()
+    {
+        QuickBooksMapping.Default.ShippingClass.Should().Be("Shipping");
+        QuickBooksMapping.Default.Classes.Should().Equal("Roll Label", "Shrink Sleeves", "Buyout", "Shipping");
+        new QuickBooksMapping("S", "Sh", "D", "R", "Die", "RL", "SS", "B", "", "", "", "OUT").ShippingClass
+            .Should().Be("Shipping", "a mapping built without the new slot still gets the default");
+    }
+
+    [Fact]
+    public void Settings_ShippingClass_IsSavedTrimmed_RequiredAndRoundTrips()
+    {
+        var settings = QuickBooksSettings.CreateDefault(Guid.NewGuid(), DateTime.UtcNow);
+        settings.ShippingClass.Should().Be("Shipping");
+
+        settings.Update(Map with { ShippingClass = "  Freight Out " }, Guid.NewGuid(), DateTime.UtcNow);
+        settings.ShippingClass.Should().Be("Freight Out");
+        settings.ToMapping().ShippingClass.Should().Be("Freight Out");
+
+        ((Action)(() => settings.Update(Map with { ShippingClass = "" }, Guid.NewGuid(), DateTime.UtcNow)))
+            .Should().Throw<ArgumentException>().WithMessage("Shipping class is required.");
     }
 
     [Fact]

@@ -378,6 +378,7 @@ public class QuickBooksMappingInput
     [Required, StringLength(100)] [Display(Name = "Roll label")] public string RollLabelClass { get; set; } = string.Empty;
     [Required, StringLength(100)] [Display(Name = "Shrink sleeves")] public string ShrinkSleevesClass { get; set; } = string.Empty;
     [Required, StringLength(100)] [Display(Name = "Buyout")] public string BuyoutClass { get; set; } = string.Empty;
+    [Required, StringLength(100)] [Display(Name = "Shipping")] public string ShippingClass { get; set; } = QuickBooksMapping.DefaultShippingClass;
     [StringLength(500)] [Display(Name = "Design keywords")] public string? DesignKeywords { get; set; }
     [StringLength(500)] [Display(Name = "Rush keywords")] public string? RushKeywords { get; set; }
     [StringLength(500)] [Display(Name = "Die creation keywords")] public string? DieCreationKeywords { get; set; }
@@ -393,6 +394,7 @@ public class QuickBooksMappingInput
         RollLabelClass = m.RollLabelClass,
         ShrinkSleevesClass = m.ShrinkSleevesClass,
         BuyoutClass = m.BuyoutClass,
+        ShippingClass = m.ShippingClass,
         DesignKeywords = m.DesignKeywords,
         RushKeywords = m.RushKeywords,
         DieCreationKeywords = m.DieCreationKeywords,
@@ -411,5 +413,6 @@ public class QuickBooksMappingInput
         DesignKeywords ?? string.Empty,
         RushKeywords ?? string.Empty,
         DieCreationKeywords ?? string.Empty,
-        OutsourcedSubstrateCode ?? string.Empty);
+        OutsourcedSubstrateCode ?? string.Empty,
+        ShippingClass);
 }

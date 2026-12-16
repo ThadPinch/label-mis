@@ -2968,6 +2968,13 @@ namespace LabelsMis.Infrastructure.Migrations
                         .HasColumnType("integer")
                         .HasDefaultValue(0);
 
+                    b.Property<string>("ShippingClass")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasDefaultValue("Shipping");
+
                     b.Property<string>("ShippingItem")
                         .IsRequired()
                         .HasMaxLength(100)

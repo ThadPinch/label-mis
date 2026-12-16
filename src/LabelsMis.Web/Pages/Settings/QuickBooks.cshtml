@@ -89,7 +89,10 @@
                     <div class="col-md-4">
                         <partial name="_QuickBooksNamePicker" model='Model.MappingPicker("BuyoutClass", "Buyout")' />
                     </div>
-                    <div class="col-md-6">
+                    <div class="col-md-4" id="qb-shipping-class">
+                        <partial name="_QuickBooksNamePicker" model='Model.MappingPicker("ShippingClass", "Shipping (the shipping line)")' />
+                    </div>
+                    <div class="col-md-8">
                         <label asp-for="Input.OutsourcedSubstrateCode" class="form-label small mb-0"></label>
                         <input asp-for="Input.OutsourcedSubstrateCode" class="form-control form-control-sm" />
                     </div>
@@ -98,7 +101,8 @@
                     <li>Product line on the buyout substrate code (or an outsourced line) → Buyout.</li>
                     <li>Product line on a <em>shrink</em> stock → Shrink sleeves.</li>
                     <li>Any other product line → Roll label.</li>
-                    <li>Charge and shipping lines inherit the job's class (the order's first product line).</li>
+                    <li>Charge lines inherit the job's class (the order's first product line).</li>
+                    <li>The shipping line always gets the <strong>Shipping</strong> class above, never the product's.</li>
                 </ul>
             </fieldset>
             <fieldset class="border rounded p-3" id="qb-shipping-settings">

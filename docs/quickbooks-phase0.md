@@ -164,11 +164,17 @@ shipping* toggle (Admin / Accounting). Migration `AddInvoiceBillBeforeShip` (boo
 in a new single-row table `QuickBooksSettings`; until the first save the defaults live in code.
 
 - One QB item per line type: Sales (product lines), Shipping, Design, Rush, Die Creation. Class names:
-  Roll Label, Shrink Sleeves, Buyout. QB **names** only; Phase 1 adds ItemRef / ClassRef ids.
+  Roll Label, Shrink Sleeves, Buyout, and (since 2026-12-16) Shipping. QB **names** only; Phase 1 adds
+  ItemRef / ClassRef ids.
 - Class rule (`QuickBooksMappingRules`): a product line on the buyout substrate code (default
   `OUTSOURCED`, case-insensitive) or an outsourced line → Buyout; a shrink stock → Shrink Sleeves;
-  else Roll Label. The substrate is the line's spec stock, else the product's. Charge **and shipping**
-  lines inherit the job's class = the order's **first** product line (Roll Label when there is none).
+  else Roll Label. The substrate is the line's spec stock, else the product's. Charge lines inherit the
+  job's class = the order's **first** product line (Roll Label when there is none). The **shipping line**
+  takes the mapping's Shipping class (`QuickBooksMapping.ShippingClass`, default "Shipping"), never the
+  job's — Hey Lucky's answer to question 11 below (meeting of 2026-12-16); migration
+  `AddQuickBooksShippingClass` adds the column with that default, so an existing installation books
+  shipping under "Shipping" from the next send on (the class must exist in QuickBooks, or Refresh the
+  lists and pick it on Setup → QuickBooks).
 - **Charges have no type**, so the least invasive classifier is the description: an editable keyword
   list per type (defaults: die, tooling, plate / rush, expedite / design, art, artwork, proof). A
   keyword matches the start of any word (`die` matches "Die creation" and "diecut"), checked Die
@@ -361,7 +367,8 @@ New questions:
     LabelShop? Sabrina can change them on Setup → QuickBooks mapping.
 11. **Classes on mixed orders and shipping.** Charges and the shipping line take the first product
     line's class. Is that right when an order mixes roll labels and shrink sleeves, and should the
-    shipping line carry a class at all?
+    shipping line carry a class at all? — *Answered 2026-12-16: the shipping line gets its own
+    Shipping class (see E8 above). Charges still take the first product line's class.*
 12. **Rate precision.** Sales-order prices with 5 decimals are stored with 4, while the invoice keeps
     the exact line total (the preview says "key the amount, not the rate"). Should the SO form round
     prices to 4 decimals up front?

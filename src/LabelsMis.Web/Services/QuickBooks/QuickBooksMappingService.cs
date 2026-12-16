@@ -160,6 +160,6 @@ public class QuickBooksMappingService(LabelsMisDbContext db, ICurrentUserService
             return new InvoiceLineQbMapping(l.Id, l.LineNumber, product is not null, mapped);
         }).ToList();
 
-        return new InvoiceQbMapping(lines, QuickBooksMappingRules.MapShippingLine(jobClass, mapping), jobClass, mapping);
+        return new InvoiceQbMapping(lines, QuickBooksMappingRules.MapShippingLine(mapping), jobClass, mapping);
     }
 }

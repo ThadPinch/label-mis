@@ -18,6 +18,8 @@ public class QuickBooksSettingsConfiguration : IEntityTypeConfiguration<QuickBoo
         builder.Property(s => s.RollLabelClass).HasMaxLength(100).IsRequired();
         builder.Property(s => s.ShrinkSleevesClass).HasMaxLength(100).IsRequired();
         builder.Property(s => s.BuyoutClass).HasMaxLength(100).IsRequired();
+        builder.Property(s => s.ShippingClass).HasMaxLength(100).IsRequired()
+            .HasDefaultValue(Domain.Invoicing.QuickBooksMapping.DefaultShippingClass);
         builder.Property(s => s.DesignKeywords).HasMaxLength(500).IsRequired();
         builder.Property(s => s.RushKeywords).HasMaxLength(500).IsRequired();
         builder.Property(s => s.DieCreationKeywords).HasMaxLength(500).IsRequired();

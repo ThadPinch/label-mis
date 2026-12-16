@@ -373,6 +373,8 @@ public class InvoiceSyncIntegrationTests : IAsyncLifetime
             (1, true, "Sales", "Roll Label"),
             (2, false, "Die Creation", "Roll Label"));
         mapped.Shipping.Item.Should().Be("Shipping");
+        mapped.Shipping.Class.Should().Be("Shipping", "the shipping line never inherits the job's class");
+        mapped.Shipping.ClassSource.Should().Be("Shipping class");
         mapped.JobClass.Should().Be("Roll Label");
         (await service.MapInvoiceAsync(Guid.NewGuid())).Should().BeNull();
     }
