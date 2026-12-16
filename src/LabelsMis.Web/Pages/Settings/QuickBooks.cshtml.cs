@@ -70,6 +70,7 @@ public class QuickBooksModel(
     /// <summary>The E3 shipping settings, shown read-only with a link (Admin edits them).</summary>
     public decimal LocalDeliveryFee { get; private set; }
     public decimal CarrierCostMultiplier { get; private set; }
+    public decimal UpsMinimumCharge { get; private set; }
     public bool CanEditGeneral => User.IsInRole(AppRoles.Admin);
 
     /// <summary>The company's products/services, classes and terms as last read from QuickBooks.</summary>
@@ -329,6 +330,7 @@ public class QuickBooksModel(
         var settings = await generalSettings.GetAsync(cancellationToken);
         LocalDeliveryFee = settings?.LocalDeliveryFee ?? Domain.Shipping.ShippingBillingSettings.Default.LocalDeliveryFee;
         CarrierCostMultiplier = settings?.CarrierCostMultiplier ?? Domain.Shipping.ShippingBillingSettings.Default.CarrierCostMultiplier;
+        UpsMinimumCharge = settings?.UpsMinimumCharge ?? Domain.Shipping.ShippingBillingSettings.Default.UpsMinimumCharge;
     }
 }
 

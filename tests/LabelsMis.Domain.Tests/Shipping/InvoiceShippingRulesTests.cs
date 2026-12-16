@@ -44,6 +44,42 @@ public class InvoiceShippingRulesTests
         r.Amount.Should().Be(12m);
         r.Source.Should().Be(InvoiceShippingSource.Manual);
         r.IsPending.Should().BeFalse();
+        r.AutomaticAmount.Should().BeNull("the shipments' amount is still pending");
+        r.OverridesAutomatic.Should().BeFalse();
+    }
+
+    [Fact]
+    public void Resolve_ManualOverride_CarriesWhatTheShipmentsWouldBill_SoItIsNeverSilent()
+    {
+        // Two UPS shipments at the $20 minimum each; Accounting set $15 by hand.
+        var r = InvoiceShippingRules.Resolve(15m, 35m, 40m,
+            [new ShippedShipmentBilling("SHP-1", 20m), new ShippedShipmentBilling("SHP-2", 20m)]);
+
+        r.Amount.Should().Be(15m);
+        r.Source.Should().Be(InvoiceShippingSource.Manual);
+        r.AutomaticAmount.Should().Be(40m);
+        r.OverridesAutomatic.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Resolve_ManualOverrideEqualToTheRules_IsNotADeparture()
+    {
+        var r = InvoiceShippingRules.Resolve(35m, quotedShipping: 35m, currentAmount: 35m, []);
+
+        r.AutomaticAmount.Should().Be(35m);
+        r.OverridesAutomatic.Should().BeFalse();
+    }
+
+    [Fact]
+    public void Resolve_TwoUpsShipmentsAtTheMinimum_BillTwoMinimums()
+    {
+        // The minimum is per shipment (each shipment's BilledShipping already carries it); the
+        // invoice sums them rather than applying one floor to the order.
+        var r = InvoiceShippingRules.Resolve(null, 35m, 35m,
+            [new ShippedShipmentBilling("SHP-1", 20m), new ShippedShipmentBilling("SHP-2", 20m)]);
+
+        r.Amount.Should().Be(40m);
+        r.Source.Should().Be(InvoiceShippingSource.Shipments);
     }
 
     [Fact]

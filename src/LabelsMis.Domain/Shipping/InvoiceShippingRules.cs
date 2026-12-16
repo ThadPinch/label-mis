@@ -20,12 +20,19 @@ public enum InvoiceShippingSource
 /// <summary>One shipped shipment's billed shipping (null = carrier cost not entered yet).</summary>
 public sealed record ShippedShipmentBilling(string ShipmentNumber, decimal? BilledShipping);
 
+/// <param name="AutomaticAmount">With a manual override, what the invoice would bill without it (the
+/// shipments' billed shipping or the quote), so the override is never a silent departure from the
+/// rules; null when that amount is still pending, or when there is no override.</param>
 public sealed record InvoiceShippingResolution(
     decimal Amount,
     InvoiceShippingSource Source,
-    IReadOnlyList<string> PendingShipmentNumbers)
+    IReadOnlyList<string> PendingShipmentNumbers,
+    decimal? AutomaticAmount = null)
 {
     public bool IsPending => Source == InvoiceShippingSource.Pending;
+
+    /// <summary>The override is set and differs from what the rules would bill.</summary>
+    public bool OverridesAutomatic => Source == InvoiceShippingSource.Manual && AutomaticAmount is { } auto && auto != Amount;
 }
 
 /// <summary>What a draft invoice bills for shipping: a manual override when set; before anything
@@ -42,7 +49,9 @@ public static class InvoiceShippingRules
     {
         if (manualOverride is { } manual)
         {
-            return new InvoiceShippingResolution(manual, InvoiceShippingSource.Manual, []);
+            var automatic = Resolve(null, quotedShipping, currentAmount, shippedShipments);
+            return new InvoiceShippingResolution(
+                manual, InvoiceShippingSource.Manual, [], automatic.IsPending ? null : automatic.Amount);
         }
 
         if (shippedShipments.Count == 0)

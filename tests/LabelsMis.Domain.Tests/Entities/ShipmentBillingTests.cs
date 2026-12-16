@@ -1,3 +1,4 @@
+using LabelsMis.Domain.Carriers;
 using LabelsMis.Domain.Entities;
 using LabelsMis.Domain.Enums;
 using LabelsMis.Domain.Shipping;
@@ -60,8 +61,69 @@ public class ShipmentBillingTests
         act.Should().Throw<ArgumentOutOfRangeException>();
     }
 
-    internal static Shipment Pending(decimal? carrierCost = null) => Shipment.CreatePending(
+    [Fact]
+    public void SetCarrierCost_OnUpsShipment_BillsAtLeastTheUpsMinimum()
+    {
+        var shipment = Pending(Carrier.Ups);
+
+        shipment.SetCarrierCost(8.35m, ShippingMethodType.Carrier, Settings, UserId, Now);
+
+        shipment.BilledShipping.Should().Be(20m);
+        shipment.BillsUpsMinimum(ShippingMethodType.Carrier, Settings).Should().BeTrue();
+    }
+
+    [Fact]
+    public void SetCarrierCost_OnUpsShipmentAboveTheFloor_BillsCostTimesMultiplier()
+    {
+        var shipment = Pending(Carrier.Ups);
+
+        shipment.SetCarrierCost(24.44m, ShippingMethodType.Carrier, Settings, UserId, Now);
+
+        shipment.BilledShipping.Should().Be(36.66m);
+        shipment.BillsUpsMinimum(ShippingMethodType.Carrier, Settings).Should().BeFalse();
+    }
+
+    [Fact]
+    public void SetCarrierCost_OnFedexShipmentBelowTheUpsFloor_HasNoMinimum()
+    {
+        var shipment = Pending(Carrier.Fedex);
+
+        shipment.SetCarrierCost(8.35m, ShippingMethodType.Carrier, Settings, UserId, Now);
+
+        shipment.BilledShipping.Should().Be(12.53m);
+        shipment.BillsUpsMinimum(ShippingMethodType.Carrier, Settings).Should().BeFalse();
+    }
+
+    [Fact]
+    public void StartLabelPurchase_MakesTheShipmentUps_SoItsBilledShippingGetsTheMinimum()
+    {
+        // A label bought through LabelShop is always UPS, whatever carrier the pending shipment said.
+        var shipment = Pending(Carrier.Fedex);
+        shipment.AddPackage(ShipmentPackage.Create(Guid.NewGuid(), shipment.Id, 1, 1m, 0m, 0m, 0m, 0m, UserId, Now));
+
+        shipment.StartLabelPurchase(
+            CarrierEnvironment.Production, "Q1", "O1", "GND", "UPS Ground", new CarrierBillTo("22K76G", "85001"),
+            8.35m, null, null, false, UserId, Now);
+        shipment.ComputeBilledShipping(ShippingMethodType.Carrier, Settings);
+
+        shipment.Carrier.Should().Be(Carrier.Ups);
+        shipment.BilledShipping.Should().Be(20m);
+    }
+
+    [Fact]
+    public void ComputeBilledShipping_UpsOnCustomerAccountMethod_StillBillsNothing()
+    {
+        var shipment = Pending(Carrier.Ups, carrierCost: 8.35m);
+
+        shipment.ComputeBilledShipping(ShippingMethodType.CustomerAccount, Settings);
+
+        shipment.BilledShipping.Should().Be(0m);
+    }
+
+    internal static Shipment Pending(decimal? carrierCost = null) => Pending(Carrier.Fedex, carrierCost);
+
+    internal static Shipment Pending(Carrier carrier, decimal? carrierCost = null) => Shipment.CreatePending(
         Guid.NewGuid(), "SHP-2026-00099", Guid.NewGuid(), DateOnly.FromDateTime(Now),
-        Carrier.Fedex, null, null, ShippingAddress.Empty, ShippingAddress.Empty, null,
+        carrier, null, null, ShippingAddress.Empty, ShippingAddress.Empty, null,
         0m, BillingType.Sender, null, UserId, Now, carrierCost);
 }

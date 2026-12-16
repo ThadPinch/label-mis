@@ -30,7 +30,12 @@ public class ShippingMethodFormInput
     [Display(Name = "Carrier")]
     public Carrier? Carrier { get; set; }
 
-    public ShippingMethodForm ToForm() => new(Name, MethodType, Price, RequiresAddress, Notes, RequiresShipmentRecord, Carrier);
+    /// <summary>Which UPS service a UPS method means (Worldwide Express code). Blank = any.</summary>
+    [Display(Name = "UPS service")]
+    [StringLength(Domain.Entities.ShippingMethod.UpsServiceCodeMaxLength)]
+    public string? UpsServiceCode { get; set; }
+
+    public ShippingMethodForm ToForm() => new(Name, MethodType, Price, RequiresAddress, Notes, RequiresShipmentRecord, Carrier, UpsServiceCode);
 
     public static ShippingMethodFormInput FromEntity(Domain.Entities.ShippingMethod method) => new()
     {
@@ -40,7 +45,8 @@ public class ShippingMethodFormInput
         RequiresAddress = method.RequiresAddress,
         Notes = method.Notes,
         RequiresShipmentRecord = method.RequiresShipmentRecord,
-        Carrier = method.Carrier
+        Carrier = method.Carrier,
+        UpsServiceCode = method.UpsServiceCode
     };
 
     public static ShippingMethodFormInput ForDuplicate(Domain.Entities.ShippingMethod method)

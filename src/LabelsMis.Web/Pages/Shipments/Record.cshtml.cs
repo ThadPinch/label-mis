@@ -46,9 +46,17 @@ public class RecordModel(
 
     public bool LabelMode => CanBuyLabel && string.Equals(Input.Mode, ModeLabel, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>What the customer is billed for shipping at this carrier cost, under the order's method.</summary>
+    /// <summary>What the customer is billed for shipping at this carrier cost, under the order's
+    /// method, for a label bought here (always UPS, so the UPS minimum applies).</summary>
     public decimal? BilledFor(decimal carrierCost) =>
-        Billing is null ? null : ShippingBillingRules.BilledShipping(Billing.ShippingMethodType, carrierCost, Billing.Settings);
+        Billing is null
+            ? null
+            : ShippingBillingRules.BilledShipping(Billing.ShippingMethodType, RecordShipmentDefaults.LabelCarrier, carrierCost, Billing.Settings);
+
+    /// <summary>True when the UPS minimum, not cost × multiplier, is what a label at this cost bills.</summary>
+    public bool MinimumAppliesFor(decimal carrierCost) =>
+        Billing is not null
+        && ShippingBillingRules.UpsMinimumApplies(Billing.ShippingMethodType, RecordShipmentDefaults.LabelCarrier, carrierCost, Billing.Settings);
 
     /// <summary>"Wed, Nov 25 by 10:30 AM (1 day)".</summary>
     public static string Arrives(QuotedRate rate)
@@ -165,8 +173,9 @@ public class RecordModel(
         {
             Quote = await carrierShipments.GetRatesAsync(SalesOrderId, LabelRequest(), cancellationToken);
             Input.QuoteToken = Quote.Token;
-            Input.OfferId = (Quote.Rates.FirstOrDefault(r => r.ServiceCode == CarrierAccount?.DefaultServiceCode)
-                ?? Quote.Rates.FirstOrDefault())?.OfferId;
+            // The order's method says which UPS service it sells; the carrier page's default is the fallback.
+            Input.OfferId = RecordShipmentDefaults.PreferredRate(
+                Quote.Rates, r => r.ServiceCode, Order!.ShippingMethodUpsServiceCode, CarrierAccount?.DefaultServiceCode)?.OfferId;
         }
         catch (LabelRequestException ex)
         {

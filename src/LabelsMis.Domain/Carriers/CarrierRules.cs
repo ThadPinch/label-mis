@@ -204,6 +204,23 @@ public static class RecordShipmentDefaults
     /// set to FedEx starts on typed tracking numbers.</summary>
     public static bool StartsOnLabel(ShippingMethodType? methodType, Carrier? methodCarrier) =>
         methodType is null or ShippingMethodType.Carrier && methodCarrier is null or LabelCarrier;
+
+    /// <summary>The rate Get rates preselects: the service the order's shipping method sells (a
+    /// "UPS Next Day Air" method preselects Next Day Air), else the shop's default service from
+    /// Setup → Shipping carrier, else the first (cheapest) rate. Null when nothing was quoted.</summary>
+    public static T? PreferredRate<T>(
+        IReadOnlyList<T> rates,
+        Func<T, string> serviceCodeOf,
+        string? methodServiceCode,
+        string? defaultServiceCode)
+        where T : class
+    {
+        T? Match(string? code) => string.IsNullOrWhiteSpace(code)
+            ? null
+            : rates.FirstOrDefault(r => string.Equals(serviceCodeOf(r), code.Trim(), StringComparison.OrdinalIgnoreCase));
+
+        return Match(methodServiceCode) ?? Match(defaultServiceCode) ?? rates.FirstOrDefault();
+    }
 }
 
 public static class CarrierNames

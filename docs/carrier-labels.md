@@ -119,6 +119,19 @@ Three migrations: `AddCarrierSettingsAndLog` (two new tables), `AddShippingMetho
 - Billed shipping = carrier cost × `GeneralSettings.CarrierCostMultiplier` (default 1.5), rounded to cents, for
   every shipment on a carrier method or no method, bought or typed. The multiplier is edited on Setup → Shipping
   carrier (it is still stored on `GeneralSettings`; Settings → General shows it and links there).
+- A **UPS** shipment (`Shipment.Carrier == Ups`: every bought label, or typed tracking with carrier UPS) bills at
+  least `GeneralSettings.UpsMinimumCharge` (default $20, Hey Lucky 2026-12-16; 0 turns it off), per shipment, once
+  its cost is known — `ShippingBillingRules.BilledShipping(methodType, carrier, cost, settings)`. Two UPS shipments
+  on one order bill at least two minimums (the invoice sums the shipments). Pickup / customer-account $0, local
+  delivery's flat fee and other carriers are untouched; a pending (unknown) cost stays pending. An invoice's
+  hand-set shipping override still wins over the derived amount, minimum included. Shipments recorded before
+  billed shipping existed are derived on the fly with the same rule (their carrier is known).
+- Setup → Shipping methods: a UPS carrier method can say which **UPS service** it sells (`ShippingMethod.UpsServiceCode`,
+  WWEX's code). Record shipment preselects that service in the rates (`RecordShipmentDefaults.PreferredRate`: the
+  method's service, else the carrier page's default service, else the cheapest). Migration
+  `AddShippingMethodUpsService` tags an existing UPS "Ground" method `GND` (keeping its id) and seeds the other
+  services the account offers (`UpsServices.Domestic`, fixed ids …2210 to …2216) at that method's price; a service
+  a hand-made method already sells, or whose name is taken, is skipped.
 
 ### Which orders start on a label
 
@@ -132,7 +145,8 @@ method, never read off the name. Setup → Shipping carrier lists the carrier me
 ### Buying a label
 
 1. **Get rates** sends the boxes to `shopFlow` and shows every UPS service with the carrier cost, the arrival date
-   and the billed shipping (cost × the multiplier in Setup → Shipping carrier).
+   and the billed shipping (cost × the multiplier in Setup → Shipping carrier, at least the UPS minimum; "min" marks a
+   rate the minimum is billed for). The order's method's service is preselected.
 2. The rates are sealed with the app's secret key and carried by the page. **Buy label** trusts only that sealed
    copy for the price, and refuses it when the address, the ship date or a box changed since, when it is more than
    30 minutes old, or when the keys changed between staging and production.

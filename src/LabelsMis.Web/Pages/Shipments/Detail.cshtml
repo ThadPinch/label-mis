@@ -261,6 +261,10 @@
             @if (s.BilledShipping is { } billed)
             {
                 <span class="fw-semibold" id="billed-shipping-value">@billed.ToString("C2")</span>
+                @if (Model.Billing is { } ctx && s.BillsUpsMinimum(ctx.ShippingMethodType, ctx.Settings))
+                {
+                    <span class="text-muted" id="billed-shipping-minimum">(the UPS minimum; cost × multiplier would be less)</span>
+                }
             }
             else
             {

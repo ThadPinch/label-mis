@@ -48,15 +48,17 @@ public class GeneralSettingsService(LabelsMisDbContext db, ICurrentUserService c
         await db.SaveChangesAsync(cancellationToken);
     }
 
-    /// <summary>Shipping-charge settings: the local-delivery flat fee and the carrier cost multiplier.</summary>
+    /// <summary>Shipping-charge settings: the local-delivery flat fee, the carrier cost multiplier
+    /// and the least a UPS shipment bills.</summary>
     public async Task UpdateShippingBillingAsync(
         decimal localDeliveryFee,
         decimal carrierCostMultiplier,
+        decimal upsMinimumCharge,
         CancellationToken cancellationToken = default)
     {
         var userId = RequireUserId();
         var settings = await GetOrCreateAsync(cancellationToken);
-        settings.UpdateShippingBilling(localDeliveryFee, carrierCostMultiplier, userId, DateTime.UtcNow);
+        settings.UpdateShippingBilling(localDeliveryFee, carrierCostMultiplier, upsMinimumCharge, userId, DateTime.UtcNow);
         await db.SaveChangesAsync(cancellationToken);
     }
 

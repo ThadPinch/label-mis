@@ -693,7 +693,8 @@ public class InvoiceService(
     /// The shipping a draft invoice for this order should carry (<see cref="InvoiceShippingRules"/>):
     /// the override; else the order's shipped shipments' billed shipping; else the quote. Shipments
     /// recorded before billed shipping existed are derived on the fly from the order's method and
-    /// their carrier cost (or package costs), exactly as a new shipment would be.
+    /// their carrier cost (or package costs), exactly as a new shipment would be. With an override
+    /// the automatic amount is still worked out, so the page can show what the override departs from.
     /// </summary>
     private async Task<InvoiceShippingResolution> ResolveShippingAsync(
         Guid salesOrderId,
@@ -702,15 +703,10 @@ public class InvoiceService(
         decimal currentAmount,
         CancellationToken cancellationToken)
     {
-        if (manualOverride is not null)
-        {
-            return InvoiceShippingRules.Resolve(manualOverride, quotedShipping, currentAmount, []);
-        }
-
         var shipped = await db.Shipments.AsNoTracking()
             .Where(s => s.SalesOrderId == salesOrderId && s.Status != ShipmentStatus.Pending && s.Status != ShipmentStatus.Voided)
             .OrderBy(s => s.ShipmentNumber)
-            .Select(s => new { s.ShipmentNumber, s.BilledShipping, s.CarrierCost, s.TotalShippingCost })
+            .Select(s => new { s.ShipmentNumber, s.BilledShipping, s.Carrier, s.CarrierCost, s.TotalShippingCost })
             .ToListAsync(cancellationToken);
 
         List<ShippedShipmentBilling> billing;
@@ -726,29 +722,32 @@ public class InvoiceService(
                 .FirstOrDefaultAsync(cancellationToken);
             var settings = await LoadShippingBillingSettingsAsync(cancellationToken);
             billing = shipped
-                .Select(s => DeriveBilling(s.ShipmentNumber, s.BilledShipping, s.CarrierCost, s.TotalShippingCost, methodType, settings))
+                .Select(s => DeriveBilling(s.ShipmentNumber, s.BilledShipping, s.Carrier, s.CarrierCost, s.TotalShippingCost, methodType, settings))
                 .ToList();
         }
 
-        return InvoiceShippingRules.Resolve(null, quotedShipping, currentAmount, billing);
+        return InvoiceShippingRules.Resolve(manualOverride, quotedShipping, currentAmount, billing);
     }
 
     private async Task<ShippingBillingSettings> LoadShippingBillingSettingsAsync(CancellationToken cancellationToken) =>
         await db.GeneralSettings.AsNoTracking()
-            .Select(g => new ShippingBillingSettings(g.LocalDeliveryFee, g.CarrierCostMultiplier))
+            .Select(g => new ShippingBillingSettings(g.LocalDeliveryFee, g.CarrierCostMultiplier, g.UpsMinimumCharge))
             .FirstOrDefaultAsync(cancellationToken) ?? ShippingBillingSettings.Default;
 
     /// <summary>A shipped shipment's billed shipping; shipments recorded before billed shipping
-    /// existed are derived from the order's method and their carrier (or package) cost.</summary>
+    /// existed are derived from the order's method, their carrier and their carrier (or package)
+    /// cost, exactly as a new shipment would be (so a UPS one gets the UPS minimum too).</summary>
     private static ShippedShipmentBilling DeriveBilling(
         string shipmentNumber,
         decimal? billedShipping,
+        Carrier carrier,
         decimal? carrierCost,
         decimal totalShippingCost,
         ShippingMethodType? methodType,
         ShippingBillingSettings settings) =>
         new(shipmentNumber, billedShipping ?? ShippingBillingRules.BilledShipping(
             methodType,
+            carrier,
             carrierCost ?? (totalShippingCost > 0 ? totalShippingCost : null),
             settings));
 
@@ -834,7 +833,7 @@ public class InvoiceService(
         var shipments = (await db.Shipments.AsNoTracking()
                 .Where(s => orderIds.Contains(s.SalesOrderId) && s.Status != ShipmentStatus.Pending && s.Status != ShipmentStatus.Voided)
                 .OrderBy(s => s.ShipmentNumber)
-                .Select(s => new { s.SalesOrderId, s.ShipmentNumber, s.BilledShipping, s.CarrierCost, s.TotalShippingCost })
+                .Select(s => new { s.SalesOrderId, s.ShipmentNumber, s.BilledShipping, s.Carrier, s.CarrierCost, s.TotalShippingCost })
                 .ToListAsync(cancellationToken))
             .ToLookup(s => s.SalesOrderId);
         var settings = await LoadShippingBillingSettingsAsync(cancellationToken);
@@ -849,7 +848,7 @@ public class InvoiceService(
             if (c.Status == InvoiceStatus.Draft && c.ShippingOverride is null)
             {
                 var billing = shipments[c.SalesOrderId]
-                    .Select(s => DeriveBilling(s.ShipmentNumber, s.BilledShipping, s.CarrierCost, s.TotalShippingCost, c.MethodType, settings))
+                    .Select(s => DeriveBilling(s.ShipmentNumber, s.BilledShipping, s.Carrier, s.CarrierCost, s.TotalShippingCost, c.MethodType, settings))
                     .ToList();
                 pending = InvoiceShippingRules.Resolve(null, c.Quoted, c.ShippingAmount, billing).PendingShipmentNumbers;
             }

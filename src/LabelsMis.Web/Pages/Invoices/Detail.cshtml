@@ -160,6 +160,10 @@
                         {
                             case LabelsMis.Domain.Shipping.InvoiceShippingSource.Manual:
                                 @:Set by hand
+                                @if (shipping.OverridesAutomatic)
+                                {
+                                    <span id="invoice-shipping-automatic"> — the shipments would bill @shipping.AutomaticAmount!.Value.ToString("C2")</span>
+                                }
                                 break;
                             case LabelsMis.Domain.Shipping.InvoiceShippingSource.Shipments:
                                 @:Billed shipping from the order's shipments

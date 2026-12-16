@@ -25,6 +25,18 @@
             on typed tracking numbers with that carrier selected. Not said works like UPS.
         </span>
     </div>
+    <div class="col-md-4" id="method-ups-service">
+        <label asp-for="UpsServiceCode" class="form-label"></label>
+        <select asp-for="UpsServiceCode" class="form-select"
+                asp-items="@(UpsServices.Domestic.Select(s => new SelectListItem(s.Name, s.Code)))">
+            <option value="">Any — the carrier page's default service</option>
+        </select>
+        <span asp-validation-for="UpsServiceCode" class="text-danger"></span>
+        <span class="form-text">
+            For UPS methods: the service this method sells. When a label is bought for an order on it, Record shipment
+            preselects this service in the rates (the person can still pick another).
+        </span>
+    </div>
     <div class="col-md-3">
         <label asp-for="Price" class="form-label"></label>
         <div class="input-group">

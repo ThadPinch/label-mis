@@ -51,6 +51,9 @@ public class CarrierModel(
     /// <summary>Billed shipping = carrier cost × this, for every carrier shipment.</summary>
     public decimal CostMultiplier { get; private set; } = ShippingBillingSettings.DefaultCarrierCostMultiplier;
 
+    /// <summary>The least a UPS shipment bills; 0 = no minimum.</summary>
+    public decimal UpsMinimum { get; private set; } = ShippingBillingSettings.DefaultUpsMinimumCharge;
+
     /// <summary>The shop's carrier methods and where Record shipment starts for an order on each.</summary>
     public IReadOnlyList<CarrierMethodRow> Methods { get; private set; } = [];
 
@@ -66,11 +69,13 @@ public class CarrierModel(
     {
         Carrier = await settings.GetViewAsync(cancellationToken);
         Log = await log.GetRecentAsync(ShowAllLog ? AllLogRows : RecentLogRows, null, cancellationToken);
-        CostMultiplier = (await generalSettings.GetOrCreateAsync(cancellationToken)).CarrierCostMultiplier;
+        var billing = await generalSettings.GetOrCreateAsync(cancellationToken);
+        CostMultiplier = billing.CarrierCostMultiplier;
+        UpsMinimum = billing.UpsMinimumCharge;
         Methods = (await shippingMethods.GetSelectableAsync(null, cancellationToken))
             .Where(m => m.MethodType == ShippingMethodType.Carrier)
             .Select(m => new CarrierMethodRow(
-                m.Id, m.Name, m.Carrier, Carrier.IsReady && RecordShipmentDefaults.StartsOnLabel(m.MethodType, m.Carrier)))
+                m.Id, m.Name, m.Carrier, Carrier.IsReady && RecordShipmentDefaults.StartsOnLabel(m.MethodType, m.Carrier), m.UpsServiceCode))
             .ToList();
 
         // The same check a label goes through, on the shop's end only.
@@ -160,6 +165,7 @@ public class CarrierModel(
 
     public async Task<IActionResult> OnPostSaveBillingAsync(
         [FromForm(Name = "Billing.CostMultiplier")] decimal? costMultiplier,
+        [FromForm(Name = "Billing.UpsMinimum")] decimal? upsMinimum,
         CancellationToken cancellationToken)
     {
         try
@@ -169,9 +175,15 @@ public class CarrierModel(
                 throw new ArgumentException("The multiplier has to be a number from 0 to 10, for example 1.5.");
             }
 
+            if (upsMinimum is not { } minimum || minimum is < 0m or > 10000m)
+            {
+                throw new ArgumentException("The UPS minimum has to be a dollar amount from 0 to 10,000, for example 20. Enter 0 for no minimum.");
+            }
+
             var current = await generalSettings.GetOrCreateAsync(cancellationToken);
-            await generalSettings.UpdateShippingBillingAsync(current.LocalDeliveryFee, multiplier, cancellationToken);
-            TempData[StatusKey] = $"Carrier cost multiplier saved: billed shipping is the carrier cost × {multiplier:0.####}. "
+            await generalSettings.UpdateShippingBillingAsync(current.LocalDeliveryFee, multiplier, minimum, cancellationToken);
+            TempData[StatusKey] = $"Billing saved: billed shipping is the carrier cost × {multiplier:0.####}"
+                + (minimum > 0m ? $", and a UPS shipment bills at least {minimum:C2}. " : ", with no UPS minimum. ")
                 + "Shipments already recorded keep what they were billed.";
         }
         catch (ArgumentException ex)
@@ -183,7 +195,7 @@ public class CarrierModel(
     }
 
     /// <summary>A carrier shipping method on the setup page.</summary>
-    public sealed record CarrierMethodRow(Guid Id, string Name, Carrier? Carrier, bool StartsOnLabel);
+    public sealed record CarrierMethodRow(Guid Id, string Name, Carrier? Carrier, bool StartsOnLabel, string? UpsServiceCode = null);
 
     public sealed class BoxPresetInput
     {

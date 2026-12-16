@@ -24,6 +24,8 @@ public class GeneralSettingsConfiguration : IEntityTypeConfiguration<GeneralSett
             .HasDefaultValue(Domain.Shipping.ShippingBillingSettings.DefaultLocalDeliveryFee);
         builder.Property(s => s.CarrierCostMultiplier).HasPrecision(9, 4)
             .HasDefaultValue(Domain.Shipping.ShippingBillingSettings.DefaultCarrierCostMultiplier);
+        builder.Property(s => s.UpsMinimumCharge).HasPrecision(18, 4)
+            .HasDefaultValue(Domain.Shipping.ShippingBillingSettings.DefaultUpsMinimumCharge);
         builder.Ignore(s => s.ShippingBilling);
         builder.Property(s => s.Website).HasMaxLength(200);
         builder.Property(s => s.TermsText).HasMaxLength(2000);

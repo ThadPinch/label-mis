@@ -90,7 +90,9 @@ public record ManualShipmentOrderView(
     IReadOnlyList<ManualShipmentLineView> Lines,
     string? ShippingMethodName = null,
     ShippingMethodType? ShippingMethodType = null,
-    Carrier? ShippingMethodCarrier = null);
+    Carrier? ShippingMethodCarrier = null,
+    /// <summary>The UPS service the order's method sells, preselected in the rates when a label is bought.</summary>
+    string? ShippingMethodUpsServiceCode = null);
 
 /// <summary>How a shipment's billed shipping is derived: the order's method and the shop's settings.</summary>
 public record ShipmentBillingContext(
@@ -439,7 +441,8 @@ public class ShipmentService(
             lineViews,
             order.ShippingMethod?.Name,
             order.ShippingMethod?.MethodType,
-            order.ShippingMethod?.Carrier);
+            order.ShippingMethod?.Carrier,
+            order.ShippingMethod?.UpsServiceCode);
     }
 
     /// <summary>
@@ -1202,7 +1205,7 @@ public class ShipmentService(
             .Select(o => new { o.ShippingMethod!.Name, o.ShippingMethod.MethodType })
             .FirstOrDefaultAsync(cancellationToken);
         var settings = await db.GeneralSettings.AsNoTracking()
-            .Select(g => new ShippingBillingSettings(g.LocalDeliveryFee, g.CarrierCostMultiplier))
+            .Select(g => new ShippingBillingSettings(g.LocalDeliveryFee, g.CarrierCostMultiplier, g.UpsMinimumCharge))
             .FirstOrDefaultAsync(cancellationToken) ?? ShippingBillingSettings.Default;
         return new ShipmentBillingContext(method?.Name, method?.MethodType, settings);
     }

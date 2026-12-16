@@ -84,10 +84,10 @@
                 </div>
                 <div class="col-md-4" id="general-carrier-multiplier">
                     <label class="form-label">Carrier cost multiplier</label>
-                    <div class="form-control-plaintext">× @Model.CarrierCostMultiplier.ToString("0.####")</div>
+                    <div class="form-control-plaintext">× @Model.CarrierCostMultiplier.ToString("0.####")<span id="general-ups-minimum"> · UPS at least @Model.UpsMinimumCharge.ToString("C2")</span></div>
                     <div class="form-text">
-                        Carrier shipments bill the carrier's actual cost × this. It is set in
-                        <a asp-page="/Settings/Carrier" asp-fragment="carrier-billing">Setup → Shipping carrier</a>.
+                        Carrier shipments bill the carrier's actual cost × this; a UPS shipment bills at least the UPS minimum.
+                        Both are set in <a asp-page="/Settings/Carrier" asp-fragment="carrier-billing">Setup → Shipping carrier</a>.
                     </div>
                 </div>
                 <div class="col-12">

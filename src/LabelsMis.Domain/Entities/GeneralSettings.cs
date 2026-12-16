@@ -39,7 +39,11 @@ public class GeneralSettings : EntityBase
     /// <summary>Carrier shipments bill the carrier's actual cost × this (1.5 = cost plus half).</summary>
     public decimal CarrierCostMultiplier { get; private set; } = ShippingBillingSettings.DefaultCarrierCostMultiplier;
 
-    public ShippingBillingSettings ShippingBilling => new(LocalDeliveryFee, CarrierCostMultiplier);
+    /// <summary>The least a UPS shipment bills the customer once its carrier cost is known; 0 turns
+    /// the minimum off.</summary>
+    public decimal UpsMinimumCharge { get; private set; } = ShippingBillingSettings.DefaultUpsMinimumCharge;
+
+    public ShippingBillingSettings ShippingBilling => new(LocalDeliveryFee, CarrierCostMultiplier, UpsMinimumCharge);
 
     public byte[]? LogoBytes { get; private set; }
     public string? LogoContentType { get; private set; }
@@ -95,6 +99,7 @@ public class GeneralSettings : EntityBase
     public void UpdateShippingBilling(
         decimal localDeliveryFee,
         decimal carrierCostMultiplier,
+        decimal upsMinimumCharge,
         Guid modifiedById,
         DateTime modifiedAt)
     {
@@ -108,8 +113,14 @@ public class GeneralSettings : EntityBase
             throw new ArgumentOutOfRangeException(nameof(carrierCostMultiplier), "Carrier cost multiplier must be between 0 and 10.");
         }
 
+        if (upsMinimumCharge is < 0m or > 10000m)
+        {
+            throw new ArgumentOutOfRangeException(nameof(upsMinimumCharge), "UPS minimum charge must be between 0 and 10,000.");
+        }
+
         LocalDeliveryFee = localDeliveryFee;
         CarrierCostMultiplier = carrierCostMultiplier;
+        UpsMinimumCharge = upsMinimumCharge;
         SetModified(modifiedById, modifiedAt);
     }
 

@@ -86,7 +86,8 @@
             <input id="billed-shipping-preview" class="form-control-plaintext fw-semibold" readonly tabindex="-1"
                    data-method-type="@(Model.Billing?.ShippingMethodType?.ToString() ?? "")"
                    data-delivery-fee="@((Model.Billing?.Settings.LocalDeliveryFee ?? 25m).ToString(inv))"
-                   data-multiplier="@((Model.Billing?.Settings.CarrierCostMultiplier ?? 1.5m).ToString(inv))" />
+                   data-multiplier="@((Model.Billing?.Settings.CarrierCostMultiplier ?? 1.5m).ToString(inv))"
+                   data-ups-minimum="@((Model.Billing?.Settings.UpsMinimumCharge ?? 0m).ToString(inv))" />
             <div class="form-text">@(Model.Billing?.ShippingMethodName ?? "No method on the order") · @Model.Billing?.Rule</div>
         </div>
     </div>
@@ -257,11 +258,21 @@
                                     </td>
                                     <td>
                                         <label for="@rateId" class="fw-semibold mb-0">@rate.ServiceName</label>
+                                        @if (string.Equals(rate.ServiceCode, order.ShippingMethodUpsServiceCode, StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            <span class="badge text-bg-info ms-1" id="rate-method-service" title="The service the order's shipping method sells">order's method</span>
+                                        }
                                         <div class="small text-muted">@RecordModel.Details(rate)</div>
                                     </td>
                                     <td>@RecordModel.Arrives(rate)</td>
                                     <td class="text-end">@rate.Cost.ToString("C2")</td>
-                                    <td class="text-end">@(billed is { } amount ? amount.ToString("C2") : "—")</td>
+                                    <td class="text-end">
+                                        @(billed is { } amount ? amount.ToString("C2") : "—")
+                                        @if (Model.MinimumAppliesFor(rate.Cost))
+                                        {
+                                            <span class="badge text-bg-light border ms-1" title="Cost × multiplier is below the UPS minimum, so the minimum is billed" data-ups-minimum-badge>min</span>
+                                        }
+                                    </td>
                                 </tr>
                             }
                         </tbody>
@@ -306,25 +317,34 @@
 
             // Read-only preview of what this shipment will bill (the server computes the stored value
             // with the same rule): pickup / customer account $0, local delivery the flat fee, carrier
-            // shipments carrier cost × multiplier. A bought label takes its cost from the picked rate;
-            // a hand-recorded one from the typed cost, else the package costs.
+            // shipments carrier cost × multiplier, and a UPS shipment at least the UPS minimum. A bought
+            // label is UPS and takes its cost from the picked rate; a hand-recorded one takes the carrier
+            // from the dropdown and its cost from the typed cost, else the package costs.
+            const carrierSelect = document.getElementById('Input_Carrier');
+            const UPS = '@((int)LabelsMis.Domain.Enums.Carrier.Ups)';
+            const billedCarrier = (cost, isUps) => {
+                const mult = Number(out.dataset.multiplier);
+                const minimum = Number(out.dataset.upsMinimum) || 0;
+                const billed = cents(cost * mult);
+                return isUps && minimum > 0 ? Math.max(billed, cents(minimum)) : billed;
+            };
             const updateBilled = () => {
                 if (!out) return;
                 const type = out.dataset.methodType;
                 const fee = Number(out.dataset.deliveryFee);
-                const mult = Number(out.dataset.multiplier);
                 if (type === 'Pickup' || type === 'CustomerAccount') { out.value = money(0); return; }
                 if (type === 'Delivery') { out.value = money(fee); return; }
                 if (isLabel()) {
                     const picked = document.querySelector('input[name="Input.OfferId"]:checked');
-                    out.value = picked && !isStale() ? money(cents(Number(picked.dataset.cost) * mult)) : 'get rates and pick a service';
+                    out.value = picked && !isStale() ? money(billedCarrier(Number(picked.dataset.cost), true)) : 'get rates and pick a service';
                     return;
                 }
                 const packageTotal = [...container.querySelectorAll('[name$=".ShippingCost"]')]
                     .reduce((sum, el) => sum + (Number(el.value) || 0), 0);
                 const typed = costInput ? costInput.value.trim() : '';
                 const cost = typed !== '' ? Number(typed) : (packageTotal > 0 ? packageTotal : NaN);
-                out.value = Number.isFinite(cost) ? money(cents(cost * mult)) : 'pending — enter the carrier cost';
+                const isUps = !carrierSelect || carrierSelect.value === UPS;
+                out.value = Number.isFinite(cost) ? money(billedCarrier(cost, isUps)) : 'pending — enter the carrier cost';
             };
 
             // Rates belong to the shipment as it was when they were fetched: once the address, the
@@ -373,7 +393,7 @@
                     }
                 }
                 if (e.target.closest('[data-quote-field]')) markStale();
-                if (e.target.name === 'Input.OfferId') updateBilled();
+                if (e.target.name === 'Input.OfferId' || e.target === carrierSelect) updateBilled();
             });
 
             const reindex = () => container.querySelectorAll('.package-row').forEach((row, index) => {

@@ -106,12 +106,16 @@
                 <div class="small">
                     Billed shipping per shipment: pickup and customer account $0 · local delivery
                     <strong>@Model.LocalDeliveryFee.ToString("C2")</strong> flat · carrier cost ×
-                    <strong>@Model.CarrierCostMultiplier.ToString("0.####")</strong>.
+                    <strong>@Model.CarrierCostMultiplier.ToString("0.####")</strong>@(Model.UpsMinimumCharge > 0m ? "" : ".")
+                    @if (Model.UpsMinimumCharge > 0m)
+                    {
+                        <span>· UPS at least <strong>@Model.UpsMinimumCharge.ToString("C2")</strong>.</span>
+                    }
                 </div>
                 <div class="small text-muted">
                     @if (Model.CanEditGeneral)
                     {
-                        <span>Change the fee on <a asp-page="/Settings/General">General settings</a> and the multiplier on <a asp-page="/Settings/Carrier" asp-fragment="carrier-billing">Shipping carrier</a>.</span>
+                        <span>Change the fee on <a asp-page="/Settings/General">General settings</a> and the multiplier and UPS minimum on <a asp-page="/Settings/Carrier" asp-fragment="carrier-billing">Shipping carrier</a>.</span>
                     }
                     else
                     {

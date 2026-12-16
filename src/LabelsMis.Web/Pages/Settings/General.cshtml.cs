@@ -44,6 +44,7 @@ public class GeneralModel(GeneralSettingsService generalSettings) : PageModel
             LocalDeliveryFee = settings.LocalDeliveryFee
         };
         CarrierCostMultiplier = settings.CarrierCostMultiplier;
+        UpsMinimumCharge = settings.UpsMinimumCharge;
         LogoDataUri = BuildLogoDataUri(settings.LogoBytes, settings.LogoContentType);
     }
 
@@ -83,7 +84,8 @@ public class GeneralModel(GeneralSettingsService generalSettings) : PageModel
             Input.TaxRatePercent / 100m,
             PricingMath.MarginPercentToMarkup(Input.DefaultMarginPercent, current.DefaultMarkupPct)), cancellationToken);
         // The multiplier is edited on Setup → Shipping carrier; this page only shows it.
-        await generalSettings.UpdateShippingBillingAsync(Input.LocalDeliveryFee, current.CarrierCostMultiplier, cancellationToken);
+        await generalSettings.UpdateShippingBillingAsync(
+            Input.LocalDeliveryFee, current.CarrierCostMultiplier, current.UpsMinimumCharge, cancellationToken);
 
         if (LogoUpload is not null)
         {
@@ -103,14 +105,17 @@ public class GeneralModel(GeneralSettingsService generalSettings) : PageModel
         return RedirectToPage();
     }
 
-    /// <summary>Shown only: the multiplier is edited on Setup → Shipping carrier.</summary>
+    /// <summary>Shown only: the multiplier and the UPS minimum are edited on Setup → Shipping carrier.</summary>
     public decimal CarrierCostMultiplier { get; private set; } = Domain.Shipping.ShippingBillingSettings.DefaultCarrierCostMultiplier;
+
+    public decimal UpsMinimumCharge { get; private set; } = Domain.Shipping.ShippingBillingSettings.DefaultUpsMinimumCharge;
 
     private async Task ReloadLogoAsync(CancellationToken cancellationToken)
     {
         var settings = await generalSettings.GetAsync(cancellationToken);
         LogoDataUri = BuildLogoDataUri(settings?.LogoBytes, settings?.LogoContentType);
         CarrierCostMultiplier = settings?.CarrierCostMultiplier ?? CarrierCostMultiplier;
+        UpsMinimumCharge = settings?.UpsMinimumCharge ?? UpsMinimumCharge;
     }
 
     private static string? BuildLogoDataUri(byte[]? bytes, string? contentType)

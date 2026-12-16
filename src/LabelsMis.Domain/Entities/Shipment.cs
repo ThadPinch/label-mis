@@ -323,10 +323,15 @@ public class Shipment : EntityBase
         SetModified(modifiedById, modifiedAt);
     }
 
-    /// <summary>Derives <see cref="BilledShipping"/> from the order's shipping method, the carrier
-    /// cost and the shop's settings. Called when the shipment is recorded and on every edit.</summary>
+    /// <summary>Derives <see cref="BilledShipping"/> from the order's shipping method, this
+    /// shipment's carrier (a UPS shipment bills at least the UPS minimum), the carrier cost and the
+    /// shop's settings. Called when the shipment is recorded and on every edit.</summary>
     public void ComputeBilledShipping(ShippingMethodType? methodType, ShippingBillingSettings settings) =>
-        BilledShipping = ShippingBillingRules.BilledShipping(methodType, CarrierCost, settings);
+        BilledShipping = ShippingBillingRules.BilledShipping(methodType, Carrier, CarrierCost, settings);
+
+    /// <summary>True when the UPS minimum, not cost × multiplier, is what this shipment bills.</summary>
+    public bool BillsUpsMinimum(ShippingMethodType? methodType, ShippingBillingSettings settings) =>
+        ShippingBillingRules.UpsMinimumApplies(methodType, Carrier, CarrierCost, settings);
 
     private static void ValidateCarrierCost(decimal? carrierCost)
     {
