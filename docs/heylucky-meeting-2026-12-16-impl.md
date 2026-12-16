@@ -2,15 +2,22 @@
 
 Thad met the Hey Lucky team on 2026-12-16 and brought back three changes. This is what was built,
 how it was verified, and what going live takes. Branch `feature/heylucky-meeting-2026-12-16`
-(worktree `~/Documents/LabelShop/dev/wt/heylucky-meeting`), three commits off `origin/main` `5e7284a`:
+(worktree `~/Documents/LabelShop/dev/wt/heylucky-meeting`), off `origin/main` `5e7284a`:
 
 | Commit | Item |
 |---|---|
 | `a5869e6` Bill UPS shipments at a $20 minimum; add UPS service methods | 1a + 1b |
 | `836344e` Map the QuickBooks shipping line to its own Shipping class | 2 |
 | `3e31e96` Make design charges non-taxable | 3 |
+| `9461f8f` Document the Hey Lucky meeting changes | docs |
+| `738dc71` Pin the UPS minimum to one floor per shipment, not per box | review follow-up, tests |
+| `776060f` Tell QuickBooks what the invoice taxed, not the live keywords | review follow-up, 3 |
+| `225cdab` Record the fresh-database verification and the decisions left for Thad | docs |
+| `799e3aa` Hold the UPS minimum on the invoice itself: overrides, quotes and stale drafts | 1c (approved) |
+| `f92efec` Say what an unfloored override departs from in words that fit before and after shipping | 1c copy |
 
-Nothing was pushed, merged or deployed; `main` and `origin/main` are unchanged.
+Nothing was pushed, merged or deployed by the agent; `main` and `origin/main` are unchanged.
+Thad approved pushing all of it to main on 2026-12-16 ("yeah lets cover those too, fix that then push").
 
 ## 1a. UPS minimum: a UPS shipment bills the customer at least $20
 
@@ -49,15 +56,82 @@ How it works:
   `BoughtLabel_WithTwoBoxes_IsOneShipment_AndBillsTheMinimumOnce`,
   `HandRecordedUpsShipment_WithTwoPackages_BillsTheMinimumOnce`,
   `TwoUpsShipmentsOnOneOrder_EachBillTheMinimum_TheInvoiceSumsThem`.
-- Explicit overrides: a shipping amount **set by hand on a draft invoice still wins**, minimum
-  included (deliberate — Accounting may be matching a quote). It is never silent: the invoice page
-  now says *"Set by hand — the shipments would bill $20.00"* (`InvoiceShippingResolution.AutomaticAmount`
-  / `OverridesAutomatic`). The order's quoted `ShippingCost` is not floored (it is a quote, typed by
-  the CSR, and a minimum is not a price); the floor lands once a shipment's cost is known.
+- Explicit overrides and the quote: see **1c** — since Thad's approval of the always-minimum
+  reading they are floored too. (The first cut let a hand-set amount win and left the quote alone;
+  that is gone.)
 - Unchanged: pickup and customer-account methods bill $0; local delivery bills its flat fee; FedEx
   and other carriers bill cost × multiplier with no floor; a UPS shipment with no cost yet stays
-  pending (nothing is billed until the cost is entered); sent / exported invoices are not touched
-  (their shipping was fixed when they were sent; the rule only runs on drafts).
+  pending (nothing is billed for it until the cost is entered); sent / exported invoices are not
+  touched (their shipping was fixed when they were sent; the rule only runs on drafts).
+
+## 1c. The minimum holds on the invoice: overrides, quotes, stale drafts (approved 2026-12-16)
+
+Thad: "yeah lets cover those too". So a draft invoice never bills UPS shipping under the minimum,
+whatever the amount's source. Enforced in the service layer (every path that resolves a draft's
+shipping), not in the browser.
+
+- **The invoice's floor** — `InvoiceShippingRules.UpsMinimumFloor(methodType, methodCarrier,
+  shippedShipments, settings)`:
+  - once shipments exist: **one minimum per shipped UPS shipment**, however many boxes each has;
+    a FedEx shipment adds nothing (mixed order: one minimum per UPS shipment); the order's method
+    no longer matters (a UPS-method order that actually went FedEx has no floor);
+  - before anything ships: **one minimum when the order's shipping method is a Carrier method on
+    UPS** (the quote, or an amount typed on the invoice, can't go under it);
+  - **0** when the minimum is off (setting 0), the method is pickup / customer account / local
+    delivery (they never bill the carrier), or nothing says UPS (no method, a carrier method with no
+    carrier, FedEx).
+- **`InvoiceShippingRules.Resolve(…, upsMinimum)`** raises whatever the source said to the floor:
+  a manual override (**$0 included**), the quote, a pending amount (the floor doesn't depend on the
+  cost, so it holds while the cost is unknown), or a shipments sum stored before the minimum was
+  raised in settings. `InvoiceShippingResolution` gained `UpsMinimum`, `AmountBeforeMinimum` and
+  `MinimumApplied`; equal-or-above amounts stand untouched (`MinimumApplied` false). The typed
+  override is kept in `Invoice.ShippingOverride` so the page can say what was typed; `ShippingAmount`
+  is what bills.
+- **Where it runs** — `InvoiceService.ResolveShippingAsync` now always loads the order's method
+  (type + carrier) and the billing settings, so create (order / shipment), rebuild after an order
+  edit, shipment sync, and `SetShippingOverrideAsync` all floor. New
+  `InvoiceService.RefreshDraftShippingAsync(invoiceId)` re-settles a **draft, unexported** invoice
+  whose stored shipping differs from the rules now, and runs: in `GetDetailAsync` (the invoice page,
+  its PDF download and the email send all go through it), in `QuickBooksSendService.QueueAsync`
+  / `RetryAsync` before an invoice is queued, and before an invoice is marked exported
+  (`MarkExportedAsync`, `MarkOneExportedAsync`, the two CSV exports), since marking exported freezes
+  it. That is how drafts written before this rule (a $12.50
+  UPS Ground quote invoiced bill-before-ship) are raised the first time anyone opens or sends them;
+  the Total and Balance due move with the shipping. Sent, paid and exported invoices are never
+  rewritten (`SkippedSent` / `SkippedExported`).
+- **Copy** — the invoice page now says *"Set by hand at $12.53 — raised to the UPS minimum, $20.00"*,
+  *"Quoted $10.00 on the order — raised to the UPS minimum, $20.00; replaced by billed shipping once
+  it ships"*, *"Billed shipping from the order's shipments — raised to the UPS minimum, …"* or, while
+  pending, *"; held at the UPS minimum, $20.00, meanwhile"*; an unfloored override says *"Set by hand
+  — without it the invoice would bill $X"*. The override form carries *"UPS minimum $40.00 applies
+  whatever is typed."* (the invoice's own floor). Setup → Documentation → Shipping charges rewritten
+  to match. "Override wins" wording is gone everywhere.
+- **No schema change**: the floor is derived from existing columns (`ShippingMethod.Carrier`,
+  `Shipment.Carrier`, `GeneralSettings.UpsMinimumCharge`, `Invoice.ShippingOverride`). The three
+  migrations of this branch are unchanged; `dotnet ef migrations has-pending-model-changes` says
+  none; the idempotent script is byte-identical to the one checked at `225cdab`.
+- Tests (all on a fresh database): `InvoiceShippingRulesTests` (+15: below / zero / equal / above
+  for overrides, two UPS shipments vs their combined floor, quote under / at / above, pending held
+  at the floor, shipments sum under a raised setting, minimum off, negative minimum, and
+  `UpsMinimumFloor` for every method / carrier / shipment mix); `UpsMinimumBillingTests` (+8 over
+  the real services: override below / $0 / equal / above and cleared with the PDF text checked,
+  two UPS shipments can't be undercut, mixed UPS + FedEx, unshipped UPS-method quote under / at /
+  above the floor with bill-before-ship, FedEx / no-carrier / pickup exempt incl. $0 overrides,
+  unknown cost held then followed, minimum off, a draft written under the minimum raised when
+  looked at while a sent one is not); `QuickBooksSendIntegrationTests` (+2: a stale bill-before-ship
+  UPS draft queued → the fake-gateway payload's shipping line and `QbTotal` carry $20, the preview
+  agrees; a FedEx one carries its $10 quote).
+- HTTP smoke (branch build on :5000 over throwaway `labels_mis_floor_smoke`, no carrier keys, no
+  QuickBooks connection, the `CarrierLog` / `QuickBooksSyncLog` tables asserted empty at the end):
+  **55/55 PASS** — a UPS Ground order quoted $10 invoiced at $20 with the page copy, bill-before-ship
+  on, $5 / $0 overrides raised, $25 standing, PDF and QuickBooks preview at $20; shipped by hand at
+  $8.35 → $20, overrides $12.53 / $0 raised, $25 standing, cleared → $20; a two-line order shipped in
+  two UPS shipments → $40, override $30 → $40 with the "$40.00 applies" hint, $45 standing; the
+  minimum switched off on Setup → Shipping carrier, a $10 draft made, the minimum switched back on,
+  the draft still $10 in the database until its page is opened → $20 saved with total and balance;
+  a Pickup order at $0 with a $0 override standing. Script, log and screenshots (desktop + mobile):
+  `~/.hermes/profiles/fable---dev/cache/scratch/hl/floor/` (`smoke_floor.py`, `smoke_floor.out`,
+  `shots/`).
 
 ## 1b. The rest of the UPS services as shipping methods
 
@@ -232,7 +306,13 @@ After deploy, on the live site (nothing of this was done; Thad decides):
       "Ground", or carrier FedEx), a seeded "UPS Ground" will sit next to it — keep one, deactivate
       the other.
 - [ ] **Setup → Shipping carrier → What the customer is billed**: UPS minimum shows $20.00 (change
-      if the shop meant something else).
+      if the shop meant something else; 0 turns the whole rule off — shipments, quotes and overrides).
+- [ ] **Draft invoices from before the deploy** (1c): a draft on a UPS-method order quoted under $20,
+      or carrying a hand-set amount under the minimum, is raised the first time it is opened, emailed
+      or queued for QuickBooks — nothing to do, but expect the Total to move on those. Sent / exported
+      invoices keep what they went out with. To find them beforehand:
+      `select "InvoiceNumber", "ShippingAmount" from "Invoice" where "Status" = 0 and "QbExportedAt" is null and "ShippingAmount" < 20`
+      (then check each one's order method / shipments; not all of those are UPS).
 - [ ] **Setup → QuickBooks → Classes**: Refresh the lists, confirm a class named **Shipping**
       exists in QuickBooks (create it there if not) and that the Shipping class picker is not
       flagged "Not in QuickBooks". Until it does, sends will stop with "Pick the right class".
@@ -240,15 +320,23 @@ After deploy, on the live site (nothing of this was done; Thad decides):
       shop calls design time; a charge whose description matches none is taxed. Any draft invoice
       with a design charge made before this deploy picks the rule up when its order is next edited
       (rebuild) or its line's item is changed; or void + regenerate it. Sent / exported invoices are
-      left as they are.
-- [ ] One real order end to end: Record shipment → rates show the floor; invoice; QuickBooks
-      preview shows the Shipping class and NON on design.
+      left as they are (the QuickBooks preview warns when a line's stored tax code differs from the
+      current keywords, and QuickBooks gets what the invoice taxed).
+- [ ] One real order end to end: Record shipment → rates show the floor; invoice; try a shipping
+      override under $20 and see it raised; QuickBooks preview shows the Shipping class and NON on
+      design.
 
 ## Assumptions and limitations
 
-- The UPS minimum is per shipment, not per order or per package (see 1a). The order's quoted
-  shipping is not floored.
-- A hand-set invoice shipping amount beats the minimum (now visibly).
+- The UPS minimum is per shipment, not per order or per package (see 1a); on the invoice it is one
+  minimum per shipped UPS shipment, or one for an unshipped order on a UPS method (see 1c).
+- "UPS" before shipping means the order's shipping method is a Carrier method whose carrier is UPS.
+  A carrier method with no carrier set (possible for methods made by hand before carriers existed)
+  gets no pre-shipment floor; the floor lands when the shipment (always carrying a carrier) is
+  recorded. The seeded UPS methods and the migration-tagged Ground method all carry UPS.
+- A draft's shipping is re-settled when it is looked at (page / PDF / email), when it is queued or
+  retried for QuickBooks, and when it is marked exported (one at a time, in bulk, or by the CSV
+  export). A draft nobody opens, sends or exports keeps its stored amount until then.
 - "Design" = the QuickBooks design keywords / Design item. A line that the shop considers design
   but describes with none of the keywords stays taxable until the keyword is added or the item is
   set to Design on the preview. Keywords match the **start of a word**, case-insensitively, in the
@@ -264,23 +352,18 @@ After deploy, on the live site (nothing of this was done; Thad decides):
   (fixed keys; identical on origin/main) — run on a fresh database until a separate task fixes
   the fixtures (see Tests and commands).
 
-### Decisions that need Thad (left as built, nothing changed silently)
+### Decisions (resolved by Thad on 2026-12-16, built in 1c)
 
-1. **Hand-set invoice shipping below the UPS minimum.** Today an amount typed on a draft invoice
-   wins over the floor and the page says "Set by hand — the shipments would bill $20.00". If
-   "always a minimum of $20" means Accounting must not be able to go under it either, the change
-   is one line in `InvoiceShippingRules.Resolve` (floor the manual amount at the shipments'
-   automatic amount when that amount is the UPS minimum) plus a page message; the test
-   `InvoiceOverride_StillWins_ButSaysWhatTheShipmentsWouldBill` pins the current choice.
-2. **The order's quoted shipping is not floored.** Before anything ships, a draft invoice bills the
-   CSR-typed `SalesOrder.ShippingCost`. An order on a UPS method quoted under $20 that is invoiced
-   **bill-before-ship** goes out at the quote; once a shipment is recorded the invoice follows the
-   shipment and the floor applies. Options: floor the quote on UPS methods, warn on the order form,
-   or leave it (a quote is a price the CSR chose).
-3. **Per shipment vs per order.** If the shop meant one $20 minimum per *order* (two shipments on
-   one order → $20, not $40), `InvoiceShippingRules.Resolve` is where the sum would be floored
-   instead of each shipment.
-4. **Tax-exempt customers in QuickBooks.** Unchanged: their lines go to QuickBooks with their
-   item's code (TAX for a taxable item) and the exemption is the customer's record in QuickBooks,
-   while LabelShop prints $0 tax. Sending NON for every line of an exempt customer would make the
-   two agree without depending on the QuickBooks customer flag; not done here (pre-existing rule).
+1. **Hand-set invoice shipping below the UPS minimum** — resolved: *always the minimum*. An
+   override (including $0) is raised to the invoice's floor; the page says so. Built in `799e3aa`.
+2. **The order's quoted shipping** — resolved: floored on UPS-method orders before anything ships,
+   so a bill-before-ship invoice can't go out under it. The order's own `ShippingCost` field is left
+   as typed (it is the CSR's quote); the invoice is what bills. Built in `799e3aa`.
+3. **Per shipment vs per order** — kept per shipment (one minimum per UPS shipment; two UPS
+   shipments on one order → $40, and an override can't undercut that). Thad's "cover those too" did
+   not ask for per-order; `InvoiceShippingRules.UpsMinimumFloor` is the one place to change if the
+   shop ever wants one minimum per order.
+4. **Tax-exempt customers in QuickBooks** — still open, pre-existing, not part of the Hey Lucky
+   changes: their lines go to QuickBooks with their item's code and the exemption is the customer's
+   record in QuickBooks, while LabelShop prints $0 tax. Sending NON for every line of an exempt
+   customer would make the two agree without depending on the QuickBooks customer flag.

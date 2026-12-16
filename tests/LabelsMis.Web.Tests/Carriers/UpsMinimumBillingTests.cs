@@ -421,6 +421,32 @@ public class UpsMinimumBillingTests : CarrierShipmentTestHost
         (await InvoiceShippingAsync(sent.Id)).Should().Be(10m);
     }
 
+    [Fact]
+    public async Task DraftWrittenUnderTheMinimum_IsRaisedBeforeItIsMarkedExported_ThenFrozen()
+    {
+        await SetBillingAsync(multiplier: 1.5m, upsMinimum: 0m);
+        LabelsMis.Domain.Entities.Invoice draft;
+        try
+        {
+            var order = await SeedOrderAsync(ShippingMethodType.Carrier, LabelsMis.Domain.Enums.Carrier.Ups, 10m, 500);
+            draft = await WithInvoicesAsync(invoices => invoices.CreateFromSalesOrderAsync(order.OrderId));
+            draft.ShippingAmount.Should().Be(10m);
+        }
+        finally
+        {
+            await SetBillingAsync(multiplier: 1.5m, upsMinimum: ShippingBillingSettings.DefaultUpsMinimumCharge);
+        }
+
+        // Marked exported by hand (keyed into QuickBooks from the list, "export anyway" past the unshipped blocker).
+        await WithInvoicesAsync(i => i.MarkOneExportedAsync(draft.Id, exportAnyway: true));
+
+        var frozen = await InDbAsync(db => db.Invoices.AsNoTracking().SingleAsync(i => i.Id == draft.Id));
+        frozen.ShippingAmount.Should().Be(20m, "it was raised to the minimum before being frozen");
+        frozen.Total.Should().Be(frozen.Subtotal + frozen.TaxAmount + 20m);
+        frozen.QbExportedAt.Should().NotBeNull();
+        (await WithInvoicesAsync(i => i.RefreshDraftShippingAsync(draft.Id))).Outcome.Should().Be(InvoiceSyncOutcome.SkippedExported);
+    }
+
     private Task SetOverrideAsync(Guid invoiceId, decimal? amount) =>
         WithInvoicesAsync(async invoices => { await invoices.SetShippingOverrideAsync(invoiceId, amount); return 0; });
 

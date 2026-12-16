@@ -1117,6 +1117,7 @@ public class InvoiceService(
             .Where(i => !waiting.Contains(i.Id))
             .ToList();
 
+        await RefreshDraftsBeforeFreezingAsync(invoices, cancellationToken);
         foreach (var invoice in invoices)
         {
             invoice.MarkExported(now, userId, now);
@@ -1154,9 +1155,20 @@ public class InvoiceService(
                 "If it is already in QuickBooks, tick \"export anyway\".");
         }
 
+        await RefreshDraftsBeforeFreezingAsync([invoice], cancellationToken);
         invoice.MarkExported(now, userId, now);
         await db.SaveChangesAsync(cancellationToken);
         return invoice.InvoiceNumber;
+    }
+
+    /// <summary>Marking exported freezes an invoice as it stands, so a draft among them gets the
+    /// shipping the rules say today first (<see cref="RefreshDraftShippingAsync"/>).</summary>
+    private async Task RefreshDraftsBeforeFreezingAsync(IEnumerable<Invoice> invoices, CancellationToken cancellationToken)
+    {
+        foreach (var draft in invoices.Where(i => i.Status == InvoiceStatus.Draft && i.QbExportedAt is null).ToList())
+        {
+            await RefreshDraftShippingAsync(draft.Id, cancellationToken);
+        }
     }
 
     public async Task UnmarkExportedAsync(Guid invoiceId, CancellationToken cancellationToken = default)
@@ -1273,6 +1285,7 @@ public class InvoiceService(
         var invoices = (await query.OrderBy(i => i.InvoiceNumber).ToListAsync(cancellationToken))
             .Where(i => !waiting.Contains(i.Id))
             .ToList();
+        await RefreshDraftsBeforeFreezingAsync(invoices, cancellationToken);
         var content = BuildCsv(invoices);
 
         foreach (var invoice in invoices)
@@ -1304,6 +1317,7 @@ public class InvoiceService(
             .Where(i => !waiting.Contains(i.Id))
             .ToList();
 
+        await RefreshDraftsBeforeFreezingAsync(invoices, cancellationToken);
         var content = BuildCsv(invoices);
 
         foreach (var invoice in invoices)
